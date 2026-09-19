@@ -180,7 +180,9 @@ secrets/
 
 .playwright-mcp/
 
-info/
+# info/ keeps its secrets private via the *-wallets.txt rules above;
+# info/ui-testing-playbook.md IS tracked (see AGENTS.md).
+info/*.txt
 release.keystore
 *.jks
 android-signing.txt
