@@ -33,7 +33,10 @@ async def load_wallets(ctx: AppContext) -> list:
     except Exception:
         return wallets
     for key in keys:
-        raw = await ctx.page.shared_preferences.get(key)
+        try:
+            raw = await ctx.page.shared_preferences.get(key)
+        except Exception:
+            continue
         if isinstance(raw, str):
             try:
                 raw = json.loads(raw)

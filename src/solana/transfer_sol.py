@@ -1,3 +1,4 @@
+import logging
 from typing import List, Union, Tuple, Dict, Any, Literal
 import httpx
 import base58
@@ -5,10 +6,14 @@ import asyncio
 import time
 
 from solana.keypair import Keypair
+from solana.diagnostics import submission_failure
 from solana.publickey import PublicKey
 from solana.transaction import Transaction
 from solana.system_program import TransferParams, transfer
 from solana.commitment import COMMITMENT_RANKS, Commitment, Confirmed
+
+log = logging.getLogger(__name__)
+
 
 async def get_blockhash(network):
     blockhash = None
@@ -23,12 +28,10 @@ async def get_blockhash(network):
     async with httpx.AsyncClient() as client:
         response = await client.post(url, headers=headers, json=payload)
 
-    print(f'get_blockhash >> response: {response}')
-    print(f'******* get_blockhash >> response.json(): {response.json()}')
+    log.debug("Blockhash response received")
 
     if response.status_code == 200:
         blockhash = response.json().get("result", {}).get("value", {}).get('blockhash', '')
-        print(f'*** get_blockhash >> blockhash: {blockhash}')
 
     return blockhash
 
@@ -61,8 +64,8 @@ async def confirm_transaction(tx_sig: str, network: str, commitment: Commitment 
         while time.time() < deadline:
             try:
                 response = await client.post(url, headers=headers, json=payload)
-            except httpx.HTTPError as er:
-                print(f'confirm_transaction >> network error: {er}, retrying...')
+            except httpx.HTTPError:
+                log.debug("Confirmation network failure, retrying")
                 await asyncio.sleep(min(sleep_seconds * 4, 5))
                 continue
 
@@ -70,9 +73,9 @@ async def confirm_transaction(tx_sig: str, network: str, commitment: Commitment 
             if response.status_code == 429:
                 retry_429_count += 1
                 if retry_429_count > max_429_retries:
-                    raise Exception(f"Rate limited (429) after {retry_429_count} retries while confirming transaction {tx_sig}")
+                    raise Exception("Rate limited while confirming transaction")
                 retry_after = float(response.headers.get("retry-after") or min(2 ** retry_429_count, 20))
-                print(f'confirm_transaction >> 429 Too Many Requests, backing off for {retry_after}s (attempt {retry_429_count}/{max_429_retries})')
+                log.debug("Confirmation HTTP 429, retrying")
                 await asyncio.sleep(retry_after)
                 continue
 
@@ -84,12 +87,12 @@ async def confirm_transaction(tx_sig: str, network: str, commitment: Commitment 
                 if err_code == 429:
                     retry_429_count += 1
                     if retry_429_count > max_429_retries:
-                        raise Exception(maybe_rpc_error)
+                        raise Exception("Confirmation RPC rate limited")
                     backoff = min(2 ** retry_429_count, 20)
-                    print(f'confirm_transaction >> RPC error 429, backing off for {backoff}s (attempt {retry_429_count}/{max_429_retries})')
+                    log.debug("Confirmation RPC rate limited, retrying")
                     await asyncio.sleep(backoff)
                     continue
-                raise Exception(maybe_rpc_error)
+                raise Exception("Confirmation RPC failed")
 
             last_resp = resp
             resp_value = resp["result"]["value"][0]
@@ -97,10 +100,12 @@ async def confirm_transaction(tx_sig: str, network: str, commitment: Commitment 
                 confirmation_status = resp_value.get("confirmationStatus")
                 last_seen_status = confirmation_status
                 if confirmation_status is not None:
+                    if confirmation_status not in COMMITMENT_RANKS:
+                        raise ValueError("Unexpected RPC confirmation status")
                     confirmation_rank = COMMITMENT_RANKS[confirmation_status]
                     commitment_rank = COMMITMENT_RANKS[commitment]
                     if confirmation_rank >= commitment_rank:
-                        print(f'confirm_transaction >> success: {confirmation_status}')
+                        log.debug("Confirmation commitment reached")
                         break
             await asyncio.sleep(sleep_seconds)
         else:
@@ -109,9 +114,9 @@ async def confirm_transaction(tx_sig: str, network: str, commitment: Commitment 
             # of raising so the caller knows the tx was at least submitted.
             # Only raise if we never observed the transaction at all.
             if last_resp is not None and last_seen_status is not None:
-                print(f'confirm_transaction >> timeout reached, but tx was last seen as "{last_seen_status}"; returning last status')
+                log.warning("Confirmation timed out after submission")
                 return last_resp
-            raise Exception(f"Unable to confirm transaction {tx_sig}")
+            raise Exception("Unable to confirm transaction")
 
     return last_resp if last_resp is not None else resp
 
@@ -154,26 +159,22 @@ async def transfer_sol_token(
             "method": "sendTransaction",
             "params": [base58.b58encode(txn.serialize()).decode("utf-8")]
         }
-        print(f'payload: {payload}')
+        log.debug("Submitting SOL transfer")
 
         async with httpx.AsyncClient() as client:
             response = await client.post(url, headers=headers, json=payload)
 
-        print(f'response sendTransaction: {response}')
-
         if response.status_code == 200:
             response_json = response.json()
-            print(f'******* sendTransaction response.json(): {response_json}')
             if 'result' in response_json:
                 resp_confirm_transaction = await confirm_transaction(tx_sig=response_json['result'], network=network)
-                print(f'******* transfer_sol_token >> resp_confirm_transaction: {resp_confirm_transaction}')
                 return resp_confirm_transaction
-            return response_json
+            return submission_failure(response_json)
         return {'error': f'Response status code: {response.status_code}'}
 
-    except Exception as error:
-        print(f"Failed transfer sol token: {error}")
-        return {'error': str(error)}
+    except Exception:
+        log.warning("SOL transfer failed")
+        return {"error": "SOL transfer failed"}
 
 async def get_min_sol_balance(network: str) -> float | None:
     url = network
@@ -189,22 +190,21 @@ async def get_min_sol_balance(network: str) -> float | None:
             for attempt in range(5):
                 try:
                     response = await client.post(url, headers=headers, json=payload)
-                    print(f'*** response getMinimumBalanceForRentExemption: {response}')
                     if response.status_code == 200:
                         response_data = response.json()
                         maybe_rpc_error = response_data.get("error")
                         if maybe_rpc_error is not None:
-                            print(f'Error getMinimumBalanceForRentExemption: {maybe_rpc_error}')
+                            log.warning("Rent exemption RPC error")
                             continue
                         if 'result' in response_data:
                             min_sol_balance = response_data.get('result')
                             return float(min_sol_balance) / 1_000_000_000
-                except Exception as e:
-                    print(f"Error to get min_sol_balance: {e}. Attempt {attempt + 1} out of 5.")
+                except Exception:
+                    log.debug("Rent exemption lookup failed, retrying")
                     await asyncio.sleep(10)
             else:
-                print("Failed to get min_sol_balance after 5 attempts.")
+                log.warning("Rent exemption retries exhausted")
                 return None
-    except Exception as e:
-        print(f"Failed to get min_sol_balance: {e}")
+    except Exception:
+        log.warning("Rent exemption lookup failed")
         return None

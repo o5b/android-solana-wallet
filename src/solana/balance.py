@@ -1,6 +1,6 @@
+import logging
 from datetime import datetime
 import asyncio
-import pprint
 import httpx
 import json
 import base64
@@ -9,6 +9,9 @@ import base58
 from dataclasses import dataclass
 
 from .publickey import PublicKey
+
+log = logging.getLogger(__name__)
+
 
 async def get_sol_balance(address, network):
     url = network
@@ -26,8 +29,7 @@ async def get_sol_balance(address, network):
         result = response.json().get("result", {}).get("value", 0)
         return result / 1_000_000_000  # Баланс в SOL
     else:
-        error_message = response.text
-        print(f"Error get_sol_balance: {error_message} \nHeaders: {response.headers}")
+        log.warning("get_sol_balance HTTP failure")
     return None
 
 async def get_spl_balances(address, network, program_id):
@@ -51,7 +53,7 @@ async def get_spl_balances(address, network, program_id):
             response = await client.post(url, headers=headers, json=payload)
             retry_after = int(response.headers.get('retry-after', '0'))
             if retry_after > 0:
-                print(f'get_spl_balances >> response.headers >> retry_after={retry_after}')
+                log.debug("SPL balance rate limited")
 
         if response.status_code == 200:
             result = response.json().get("result", {}).get("value", [])
@@ -69,8 +71,7 @@ async def get_spl_balances(address, network, program_id):
                 }
             return tokens
         else:
-            error_message = response.text
-            print(f"Error get_spl_balance: {error_message} \nHeaders: {response.headers}")
+            log.warning("SPL balance HTTP failure")
         return None
 
 async def get_account_info(address, network):
@@ -91,8 +92,7 @@ async def get_account_info(address, network):
     if response.status_code == 200:
         return response.json().get("result", {}).get("value", [])
     else:
-        error_message = response.text
-        print(f"Error get_account_info: {error_message} \nHeaders: {response.headers}")
+        log.warning("Account lookup HTTP failure")
     return None
 
 def decode_metadata(data: list[str, str]) -> str | None:
@@ -153,9 +153,9 @@ def parse_metadata_2022_program_id(data: bytes):
             metadata["name"] = name
             metadata["symbol"] = symbol
             metadata["uri"] = uri
-    except Exception as er:
-        print(f"***** Error parse_metadata_2022_program_id: {er} ")
-        metadata["error"] = er
+    except Exception:
+        log.warning("Token-2022 metadata parsing failed")
+        metadata["error"] = "Invalid Token-2022 metadata"
     return metadata
 
 def parse_metadata_metaplex(data: bytes):
@@ -196,9 +196,9 @@ def parse_metadata_metaplex(data: bytes):
             metadata["name"] = name
             metadata["symbol"] = symbol
             metadata["uri"] = uri
-    except Exception as er:
-        print(f"***** Error parse_metadata_metaplex: {er} ")
-        metadata["error"] = er
+    except Exception:
+        log.warning("Metaplex metadata parsing failed")
+        metadata["error"] = "Invalid Metaplex metadata"
     return metadata
 
 async def get_sol_spl_balance(
@@ -218,47 +218,37 @@ async def get_sol_spl_balance(
             'sol': 0,
             'spl': []
         }
-        print(f"\n******************* Сеть: {network} *******************")
+        log.debug("Fetching network balances")
         sol_balance = await get_sol_balance(address, network)
         if sol_balance is not None:
-            print(f"Баланс SOL: {sol_balance:.9f}")
             network_result['sol'] = sol_balance
         else:
-            print("Ошибка при получении баланса SOL")
+            log.warning("SOL balance unavailable")
 
         for program_id in [TOKEN_PROGRAM_ID, TOKEN_2022_PROGRAM_ID]:
             spl_balances = await get_spl_balances(address, network, program_id)
             if spl_balances is not None:
-                if program_id == TOKEN_PROGRAM_ID:
-                    print(f"\n********* SPL токены (TOKEN_PROGRAM_ID: {program_id}):")
-                elif program_id == TOKEN_2022_PROGRAM_ID:
-                    print(f"\n********* SPL токены (TOKEN_2022_PROGRAM_ID: {program_id}):")
-                print(f'***** spl_balances: {spl_balances}')
+                log.debug("SPL balances count=%d", len(spl_balances))
 
                 for mint, data in spl_balances.items():
                     try:
-                        print(f"\n    ({mint}): {data['amount']} (Owner: {data['owner']})")
                         if mint:
                             token_2022_program_id_metadata = None
                             token_metaplex_metadata = None
                             token_data = {}
                             if program_id == TOKEN_2022_PROGRAM_ID:
                                 response_account_info = await get_account_info(mint, network)
-                                print(f'response_account_info:{response_account_info}')
                                 if response_account_info and ('data' in response_account_info):
                                     decode_metadata_bytes = decode_metadata(response_account_info['data'])
                                     if decode_metadata_bytes:
                                         token_2022_program_id_metadata = parse_metadata_2022_program_id(decode_metadata_bytes)
-                                        print(f'Token metadata (TOKEN_2022_PROGRAM_ID): {token_2022_program_id_metadata}')
 
                             metadata_pda_address = get_metadata_pda(mint_address=mint)
-                            print(f'    Metadata PDA address: {metadata_pda_address}')
                             if metadata_pda_address:
                                 response_pda_account_info = await get_account_info(metadata_pda_address, network)
                                 if response_pda_account_info and ('data' in response_pda_account_info):
                                     decode_metadata_bytes = decode_metadata(response_pda_account_info['data'])
                                     token_metaplex_metadata = parse_metadata_metaplex(decode_metadata_bytes)
-                                    print(f'Token metadata (TOKEN_PROGRAM_ID - METAPLEX): {token_metaplex_metadata}')
 
                             token_data['program_id'] = program_id
                             token_data['mint'] = mint
@@ -298,19 +288,19 @@ async def get_sol_spl_balance(
                                     token_data['logo'] = await get_spl_token_image(token_data['metadata_from_uri']['image'])
 
                             network_result['spl'].append(token_data)
-                    except Exception as token_er:
-                        print(f'Error processing token {mint}: {token_er}. Skipping this token.')
+                    except Exception:
+                        log.warning("Skipping token after processing failure")
                         token_data = {
                             'program_id': program_id,
                             'mint': mint,
                             'amount': data['amount'],
                             'owner': data['owner'],
                             'decimals': data['decimals'],
-                            'error': str(token_er),
+                            "error": "Token processing failed",
                         }
                         network_result['spl'].append(token_data)
             else:
-                print(f"Ошибка при получении SPL токенов (Program ID: {program_id})")
+                log.warning("SPL balances unavailable")
         result.append(network_result)
     return result
 
@@ -325,7 +315,6 @@ async def calculate_total_transfer_cost(
     base_fee = 5000
 
     unit_price = await get_priority_fees(mint_pubkey, network)
-    print(f'unit_price: {unit_price}')
 
     priority_fee_lamports = (cu_limit * unit_price) // 1_000_000
 
@@ -340,8 +329,8 @@ async def calculate_total_transfer_cost(
             if ata_info is None or (isinstance(ata_info, dict) and ata_info.get('data') is None):
                 rent_fee = 2039280
                 will_create_ata = True
-        except Exception as er:
-            print(f'calculate_total_transfer_cost >> ATA check failed, assuming rent needed: {er}')
+        except Exception:
+            log.warning("ATA check failed, assuming rent needed")
             rent_fee = 2039280
             will_create_ata = True
 
@@ -371,16 +360,16 @@ async def _fetch_recent_prioritization_fees(mint_pubkey: PublicKey | str, networ
     try:
         async with httpx.AsyncClient() as client:
             response = await client.post(url, headers=headers, json=payload)
-    except Exception as er:
-        print(f'getRecentPrioritizationFees network error: {er}')
+    except Exception:
+        log.warning("Priority fee network failure")
         return []
 
     if response.status_code != 200:
-        print(f'getRecentPrioritizationFees bad status: {response.status_code}')
+        log.warning("Priority fee HTTP failure")
         return []
     response_json = response.json()
     if "result" not in response_json:
-        print(f'getRecentPrioritizationFees no result: {response_json}')
+        log.warning("Priority fee RPC result missing")
         return []
     return [int(fee["prioritizationFee"]) for fee in response_json["result"]]
 
@@ -428,8 +417,8 @@ async def get_spl_token_data_from_uri(uri: str) -> dict | None:
             response = await client.get(uri)
             if response.status_code == 200:
                 return response.json()
-    except Exception as er:
-        print(f'Error get_token_data_from_uri! URI: {uri}. Error: {er}')
+    except Exception:
+        log.warning("Token metadata download failed")
     return None
 
 async def get_spl_token_image(url: str) -> str | None:
@@ -438,13 +427,12 @@ async def get_spl_token_image(url: str) -> str | None:
             response = await client.get(url, timeout=3.0)
             response.raise_for_status()
 
-            print(f'*** get_spl_token_image response.headers: {response.headers}')
             if 'image' not in response.headers.get('Content-Type', ''):
-                print("Warning: URL does not point to an image.")
+                log.warning("Unexpected image content type")
                 return None
             return response.content
-    except httpx.RequestError as e:
-        print(f"Error get_spl_token_image: {e}")
+    except httpx.RequestError:
+        log.warning("Token image download failed")
     return None
 
 ##############################################

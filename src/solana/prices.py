@@ -8,11 +8,15 @@ is not worth $X even though the mainnet SOL price applies to the wrapped mint).
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, Iterable, Optional
 
 import asyncio
 
 import httpx
+
+log = logging.getLogger(__name__)
+
 
 JUP_PRICE_API = "https://api.jup.ag/price/v3"
 MAINNET_RPC = "https://api.mainnet-beta.solana.com"
@@ -63,8 +67,8 @@ async def get_prices(
                 if resp.status_code != 200:
                     return out
                 data = resp.json() or {}
-            except Exception as er:
-                print(f"prices.get_prices chunk error: {er}")
+            except Exception:
+                log.warning("Price batch lookup failed")
                 return out
             for mint, info in (data or {}).items():
                 if not isinstance(info, dict):

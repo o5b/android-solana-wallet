@@ -26,6 +26,7 @@ Security invariants preserved
 
 import asyncio
 import json
+import logging
 import time
 
 import flet
@@ -42,6 +43,9 @@ from solana.security import (
     decode_salt,
     encrypt_wallet_secrets,
 )
+
+
+log = logging.getLogger(__name__)
 
 
 # ============================ PIN storage ==================================
@@ -151,8 +155,21 @@ async def show_setup_dialog(ctx):
         salt = make_salt()
         key = derive_key(p1, salt)
         verifier = make_verifier(key)
-        await save_pin(ctx, salt, verifier)
-        await migrate_plaintext_wallets(ctx, key)
+        try:
+            await save_pin(ctx, salt, verifier)
+        except Exception:
+            log.warning("PIN setup storage failed")
+            err.value = ctx.t("storage_failed")
+            ctx.safe_update()
+            return
+        try:
+            await migrate_plaintext_wallets(ctx, key)
+        except Exception:
+            # Retry with the saved PIN, not a new salt, after partial migration.
+            log.warning("Wallet migration failed during setup")
+            close_lock_dialog(ctx)
+            await _show_unlock_dialog(ctx, ctx.t("storage_failed"))
+            return
         session["unlocked"] = True
         session["key"] = key
         ctx.reset_activity()
@@ -180,22 +197,39 @@ async def show_setup_dialog(ctx):
 
 async def show_unlock_dialog(ctx):
     """Subsequent-run modal: enter the PIN to derive the in-memory key."""
+    await _show_unlock_dialog(ctx)
+
+
+async def _show_unlock_dialog(ctx, initial_error=None):
+    """Build the unlock dialog, optionally with a localized initial error."""
     page = ctx.page
     session = ctx.session
     tf = flet.TextField(
         label=ctx.t("pin_enter"), password=True, can_reveal_password=True,
         keyboard_type=flet.KeyboardType.NUMBER, autofocus=True,
     )
-    err = flet.Text("", color="red")
+    err = flet.Text(initial_error or "", color="red")
 
     async def do_unlock(ev):
-        salt, verifier = await load_pin(ctx)
+        try:
+            salt, verifier = await load_pin(ctx)
+        except Exception:
+            log.warning("PIN storage read failed")
+            err.value = ctx.t("storage_failed")
+            ctx.safe_update()
+            return
         pin = tf.value or ""
         if salt is not None and verify_pin(pin, salt, verifier):
+            key = derive_key(pin, salt)
+            try:
+                await migrate_plaintext_wallets(ctx, key)
+            except Exception:
+                log.warning("Wallet migration failed during unlock")
+                err.value = ctx.t("storage_failed")
+                ctx.safe_update()
+                return
             session["unlocked"] = True
-            session["key"] = derive_key(pin, salt)
-            # Defensive: encrypt any wallet that slipped through while locked.
-            await migrate_plaintext_wallets(ctx, session["key"])
+            session["key"] = key
             ctx.reset_activity()
             tf.value = ""
             err.value = ""
@@ -252,7 +286,12 @@ async def show_unlock_dialog(ctx):
 
 async def refresh_lock_state(ctx):
     """Show the setup dialog (first run) or unlock dialog (subsequent runs)."""
-    salt, _ = await load_pin(ctx)
+    try:
+        salt, _ = await load_pin(ctx)
+    except Exception:
+        log.warning("PIN status unavailable")
+        await show_unlock_dialog(ctx)
+        return
     if salt is None:
         await show_setup_dialog(ctx)
     else:

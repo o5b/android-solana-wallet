@@ -151,7 +151,7 @@ def sign_serialized(raw: bytes, keypair: Keypair, require_single_signer: bool = 
     fee_payer = get_fee_payer(message_bytes)
     if fee_payer != str(keypair.public_key):
         raise ValueError(
-            f"transaction fee payer {fee_payer} does not match signer {keypair.public_key}"
+            "transaction fee payer does not match signer"
         )
 
     signature = keypair.sign(message_bytes).signature

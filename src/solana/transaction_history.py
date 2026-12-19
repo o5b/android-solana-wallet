@@ -1,5 +1,4 @@
 import httpx
-import pprint
 import asyncio
 
 from solana.balance import get_account_info, get_metadata_pda, decode_metadata, parse_metadata_metaplex, parse_metadata_2022_program_id
@@ -24,12 +23,11 @@ async def get_transaction_history(wallet_address: str, network_url: str, limit: 
         async with httpx.AsyncClient() as client:
             sig_response = await client.post(network_url, json=payload_sigs, headers=headers)
             if sig_response.status_code != 200:
-                return {"error": f"Failed to get signatures: {sig_response.status_code}"}
+                return {"error": "Signature lookup HTTP failure"}
 
             sig_data = sig_response.json()
-            # pprint.pp(f'sig_data: {sig_data}')
             if "error" in sig_data:
-                return {"error": sig_data["error"]["message"]}
+                return {"error": "Signature lookup RPC failure"}
 
             signatures = [item["signature"] for item in sig_data.get("result", [])]
             if not signatures:
@@ -200,5 +198,5 @@ async def get_transaction_history(wallet_address: str, network_url: str, limit: 
 
             return {"result": parsed_txs}
 
-    except Exception as e:
-        return {"error": str(e)}
+    except Exception:
+        return {"error": "History lookup failed"}

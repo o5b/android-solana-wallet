@@ -30,8 +30,8 @@ def normalize_sns_name(name: str) -> str:
         raise SNSResolutionError("Invalid .sol name.")
     try:
         label.encode("ascii")
-    except UnicodeEncodeError as err:
-        raise SNSResolutionError(".sol names may contain ASCII characters only.") from err
+    except UnicodeEncodeError:
+        raise SNSResolutionError(".sol names may contain ASCII characters only.") from None
     if any(ch.isspace() or ord(ch) < 33 or ord(ch) > 126 for ch in label):
         raise SNSResolutionError("Invalid .sol name.")
     return normalized
@@ -59,14 +59,14 @@ def parse_sns_name_account(account: dict[str, Any]) -> str:
         raise SNSResolutionError("Invalid Solana Name Service account data.")
     try:
         raw = base64.b64decode(data[0], validate=True)
-    except Exception as err:
-        raise SNSResolutionError("Invalid Solana Name Service account data.") from err
+    except Exception:
+        raise SNSResolutionError("Invalid Solana Name Service account data.") from None
     if len(raw) < _NAME_HEADER_LEN:
         raise SNSResolutionError("Invalid Solana Name Service account data.")
     try:
         owner = str(PublicKey(raw[64:96]))
-    except ValueError as err:
-        raise SNSResolutionError("Invalid owner in Solana Name Service record.") from err
+    except ValueError:
+        raise SNSResolutionError("Invalid owner in Solana Name Service record.") from None
     if owner == str(PublicKey(0)):
         raise SNSResolutionError("This .sol name does not have a wallet address.")
     return owner
@@ -97,13 +97,13 @@ async def resolve_sns_name(name: str, network: str, client: httpx.AsyncClient | 
             raise SNSResolutionError("Could not contact the Solana RPC to resolve this .sol name.")
         body = response.json()
         if body.get("error"):
-            raise SNSResolutionError(f"SNS lookup failed: {body['error'].get('message', 'unknown RPC error')}")
+            raise SNSResolutionError("SNS lookup failed.")
         account = body.get("result", {}).get("value")
         if account is None:
-            raise SNSResolutionError(f"No Solana Name Service record exists for {normalized}.")
+            raise SNSResolutionError("No Solana Name Service record found.")
         return parse_sns_name_account(account)
-    except httpx.HTTPError as err:
-        raise SNSResolutionError("Could not contact the Solana RPC to resolve this .sol name.") from err
+    except httpx.HTTPError:
+        raise SNSResolutionError("Could not contact the Solana RPC to resolve this .sol name.") from None
     finally:
         if own_client:
             await client.aclose()

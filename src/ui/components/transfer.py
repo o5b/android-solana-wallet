@@ -55,10 +55,13 @@ INVARIANTS preserved
   (Group 1's rule).
 """
 
+import logging
+
 import flet
 
 from solana.balance import get_sol_balance
 from solana.create_wallet import create_solana_wallet
+from solana.diagnostics import full_public_id, public_id
 from solana.prices import fmt_usd
 from solana.sns import SNSResolutionError, resolve_sns_name
 from solana.spl_token import (
@@ -86,6 +89,9 @@ from ui.context import AppContext
 from ui.experience import feature, get_experience
 
 
+log = logging.getLogger(__name__)
+
+
 # ============================ shared helpers ================================
 
 async def resolve_recipient_input(recipient_raw: str, network: str) -> tuple[str, str | None]:
@@ -102,8 +108,8 @@ async def resolve_recipient_input(recipient_raw: str, network: str) -> tuple[str
         return entered, None
     try:
         address = await resolve_sns_name(entered, network)
-    except SNSResolutionError as err:
-        raise ValueError(str(err)) from err
+    except SNSResolutionError:
+        raise ValueError("SNS resolution failed") from None
     return address, f"{entered} resolved to {address}"
 
 
@@ -134,7 +140,7 @@ def resolve_signing_key(ctx: AppContext, data: dict, secret_control=None) -> tup
             if wallet_address_base58 == wallet_data['address_base58']:
                 return new_private_key_hex, ''
             if error:
-                return '', ctx.t("key_error", err=error)
+                return '', ctx.t("key_error", err=ctx.t("invalid_secret"))
         return '', ctx.t("key_seed_failed")
     if is_valid_private_key(input_secret) and len(input_secret) == 64:
         return input_secret, ''
@@ -148,18 +154,19 @@ async def _build_spl_token_detail(ctx: AppContext, data: dict) -> list:
 
     Progressive disclosure (Phase 5):
     * **Pro**       -> friendly summary (symbol, amount, USD, mint short, program).
-    * **Developer** -> full raw key/value dump + a Solscan explorer link.
+    * **Developer** -> selected token details + a Solscan explorer link.
     """
     page = ctx.page
     mode = await get_experience(page)
     rows: list = []
     if feature("balance_raw", mode):
-        spl_token_data_text = ''
-        for k, v in data.items():
-            spl_token_data_text = spl_token_data_text + f'{k}: {v}\n'
-        rows.append(flet.Text(value=spl_token_data_text, selectable=True))
-        mint = str(data.get('mint') or '')
-        if mint:
+        mint = data.get("mint")
+        details = [f"mint: {public_id(mint)}", f"program_id: {public_id(data.get('program_id'))}"]
+        for field in ("amount", "decimals", "usd_price", "usd_value"):
+            if type(data.get(field)) in (int, float):
+                details.append(f"{field}: {data[field]}")
+        rows.append(flet.Text(value="\n".join(details), selectable=True))
+        if public_id(mint) != "<redacted>":
             net = str(data.get('network') or '')
             cluster = ''
             if 'devnet' in net:
@@ -186,10 +193,9 @@ async def _build_spl_token_detail(ctx: AppContext, data: dict) -> list:
     if data.get('symbol_2022'):
         symbol += f"{data['symbol_2022']}"
     symbol = (symbol or data.get('name_2022') or '').strip() or '(unknown)'
-    mint = str(data.get('mint') or '')
-    mint_short = f"{mint[:6]}…{mint[-4:]}" if len(mint) >= 12 else mint
+    mint_short = public_id(data.get("mint"))
     program = str(data.get('program_id') or '')
-    program_tag = 'Token-2022' if program.startswith('Tokenz') else ('Token' if program.startswith('Token') else program[:12])
+    program_tag = 'Token-2022' if program.startswith('Tokenz') else ('Token' if program.startswith('Token') else public_id(program))
     usd_line = ''
     if data.get('usd_value') is not None:
         usd_line = f"USD value: {fmt_usd(data['usd_value'])}"
@@ -217,9 +223,7 @@ async def spl_token_arrow_drop_down_click(ctx: AppContext, e):
 
     try:
         data = e.control.data
-        print(f'****** spl_token_arrow_drop_down_button_click >> data: {data}')
-        print(f"*** data len: {len(data)}")
-        print(f"*** e.control.parent.parent: {e.control.parent.parent}")
+        log.debug("Expanding token details")
         e.control.parent.parent.controls.clear()
         e.control.parent.parent.controls.append(
             flet.Row(
@@ -239,8 +243,8 @@ async def spl_token_arrow_drop_down_click(ctx: AppContext, e):
         )
         detail_controls = await _build_spl_token_detail(ctx, data)
         e.control.parent.parent.controls.extend(detail_controls)
-    except Exception as er:
-        print(f'Error spl_token_arrow_drop_down_button_click: {er}')
+    except Exception:
+        log.warning("Token detail expansion failed")
         page.show_dialog(
             flet.AlertDialog(
                 title=flet.Text(ctx.t("err_drop_down_btn")),
@@ -276,8 +280,8 @@ async def spl_token_arrow_drop_up_click(ctx: AppContext, e):
                 alignment=flet.MainAxisAlignment.CENTER,
             ),
         )
-    except Exception as er:
-        print(f'Error spl_token_arrow_drop_up_button_click: {er}')
+    except Exception:
+        log.warning("Token detail collapse failed")
         page.show_dialog(
             flet.AlertDialog(
                 title=flet.Text(ctx.t("err_drop_up_btn")),
@@ -291,7 +295,7 @@ async def spl_token_arrow_drop_up_click(ctx: AppContext, e):
 
 async def go_to_spl_token_page_click(ctx: AppContext, e):
     """Entry from the balance screen's 'Transfer this token' (SPL) button."""
-    print(f'****** go_to_spl_token_page_button_click >> e.control.data: {e.control.data}')
+    log.debug("Opening SPL transfer")
     await open_spl_token_page(ctx, e.control.data)
 
 
@@ -489,8 +493,8 @@ async def transfer_spl_click(ctx: AppContext, e):
     recipient_input = (data.get('recipient_tf').value or "").strip() if data.get('recipient_tf') else ""
     try:
         recipient_address, resolution_message = await resolve_recipient_input(recipient_input, data['network'])
-    except ValueError as err:
-        page.show_dialog(flet.AlertDialog(title=flet.Text(str(err))))
+    except ValueError:
+        page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("sns_failed"))))
         return
     if resolution_message:
         data['sns_status'].value = resolution_message
@@ -519,7 +523,7 @@ async def transfer_spl_click(ctx: AppContext, e):
                     private_key_hex = new_private_key_hex
                     break
                 elif error:
-                    alert_dialog_text = ctx.t("key_error", err=error)
+                    alert_dialog_text = ctx.t("key_error", err=ctx.t("invalid_secret"))
             else:
                 alert_dialog_text = ctx.t("key_seed_failed")
         elif is_valid_private_key(input_secret):
@@ -534,14 +538,7 @@ async def transfer_spl_click(ctx: AppContext, e):
             if is_valid_amount(transfer_amount_str):
                 transfer_amount = float(transfer_amount_str)
                 if 0 < transfer_amount <= data['spl_amount']:
-                    print("------ DEBUG: transfer_spl_token call ------")
-                    print(f"sender_address: {data['wallet_address']}")
-                    print(f"recipient_address: {recipient_address}")
-                    print(f"mint_address: {data['raw_data']['mint']}")
-                    print(f"amount: {transfer_amount}")
-                    print(f"decimals: {data['raw_data']['decimals']}")
-                    print(f"network: {data['network']}")
-                    print("------------------------------------------")
+                    log.debug("Starting SPL transfer")
                     result = await transfer_spl_token(
                         sender_address=data['wallet_address'],
                         sender_private_key=private_key_hex,
@@ -557,7 +554,7 @@ async def transfer_spl_click(ctx: AppContext, e):
                     if 'result' in result:
                         alert_dialog_text = ctx.t("spl_transfer_ok", amount=transfer_amount, symbol=data['symbol'])
                     elif 'error' in result:
-                        alert_dialog_text = ctx.t("transfer_error", err=result['error'])
+                        alert_dialog_text = ctx.t("transfer_error", err=ctx.t("check_transaction"))
                     else:
                         alert_dialog_text = ctx.t("transfer_failed")
                 else:
@@ -617,7 +614,7 @@ async def burn_spl_click(ctx: AppContext, e):
                 if 'result' in result:
                     alert_dialog_text = ctx.t("burn_ok", amount=amount, symbol=data['symbol'])
                 elif 'error' in result:
-                    alert_dialog_text = ctx.t("burn_error", err=result['error'])
+                    alert_dialog_text = ctx.t("burn_error", err=ctx.t("check_transaction"))
                 else:
                     alert_dialog_text = ctx.t("burn_failed")
             else:
@@ -668,7 +665,7 @@ async def burn_and_close_click(ctx: AppContext, e):
                 alert_dialog_text = ctx.t(
                     "burn_close_ok", symbol=data['symbol'], addr=data['wallet_address'])
             elif 'error' in result:
-                alert_dialog_text = ctx.t("burn_close_error", err=result['error'])
+                alert_dialog_text = ctx.t("burn_close_error", err=ctx.t("check_transaction"))
             else:
                 alert_dialog_text = ctx.t("burn_close_failed")
         else:
@@ -713,7 +710,7 @@ async def go_to_token_page_click(ctx: AppContext, e):
     async def on_transfer_sol(ev):
         await transfer_sol_click(ctx, ev)
 
-    print(f'****** go_to_token_page_button_click >> e.control.data: {e.control.data}')
+    log.debug("Opening SOL transfer")
     data = e.control.data
     el_token_page = ctx.controls["el_token_page"]
     el_token_page.controls.clear()
@@ -842,14 +839,13 @@ async def transfer_sol_click(ctx: AppContext, e):
     recipient_input = (data.get('recipient_tf').value or "").strip() if data.get('recipient_tf') else ""
     try:
         resolved_recipient, resolution_message = await resolve_recipient_input(recipient_input, data['network'])
-    except ValueError as err:
-        page.show_dialog(flet.AlertDialog(title=flet.Text(str(err))))
+    except ValueError:
+        page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("sns_failed"))))
         return
     if resolution_message:
         data['sns_status'].value = resolution_message
         data['sns_status'].color = flet.Colors.BLUE_700
         page.update()
-    # print(f'****** transfer_sol_button_click >> e.control.data: {data}')
     # Address-poisoning gate (before disabling the button). On confirm it
     # re-invokes this same handler; the address is then whitelisted for the session.
     _rtf = data.get('recipient_tf')
@@ -880,7 +876,7 @@ async def transfer_sol_click(ctx: AppContext, e):
                     private_key_hex = new_private_key_hex
                     break
                 elif error:
-                    alert_dialog_text = ctx.t("sol_key_error_attempts", attempts=attempt, err=error)
+                    alert_dialog_text = ctx.t("sol_key_error_attempts", attempts=attempt, err=ctx.t("invalid_secret"))
             else:
                 alert_dialog_text = ctx.t("sol_key_failed", attempts=attempt)
         elif is_valid_private_key(input_secret):
@@ -891,16 +887,13 @@ async def transfer_sol_click(ctx: AppContext, e):
 
     if private_key_hex:
         recipient_address = resolved_recipient
-        # print(f'**** recipient: {recipient_address}')
         if is_valid_wallet_address(recipient_address):
 
             transfer_sol_amount = e.control.parent.parent.controls[3].controls[0].value
-            # print(f'**** transfer_sol_button_click >> SOL: {transfer_sol_amount}')
             if is_valid_amount(transfer_sol_amount):
                 transfer_sol_amount = float(transfer_sol_amount)
 
                 min_sol_balance = await get_min_sol_balance(data['network'])
-                # print(f'**** min_sol_balance: {min_sol_balance}')
                 if min_sol_balance is None:
                     min_sol_balance = 0
 
@@ -914,7 +907,6 @@ async def transfer_sol_click(ctx: AppContext, e):
                         priority_fee=pf_from_data(data),
                         cu_limit=data.get('cu_limit', 2000),
                     )
-                    # print(f'****** RESULT: {result}')
 
                     if 'result' in result:
                         sol_balance_after = await get_sol_balance(address=data['wallet_data']['address_base58'], network=data['network'])
@@ -928,17 +920,15 @@ async def transfer_sol_click(ctx: AppContext, e):
                             result_transfer_txt = ctx.t("sol_transfer_fee", fee=f"{transfer_fee:.9f}")
                         alert_dialog_text = ctx.t("sol_transfer_ok", amount=transfer_sol_amount)
                     elif 'error' in result:
-                        alert_dialog_text = ctx.t("sol_transfer_error", err=result['error'])
-                    elif not result:
-                        alert_dialog_text = ctx.t("sol_transfer_error_bare")
+                        alert_dialog_text = ctx.t("sol_transfer_error", err=ctx.t("check_transaction"))
                     else:
-                        alert_dialog_text = ctx.t("sol_error_result", result=result)
+                        alert_dialog_text = ctx.t("sol_transfer_error_bare")
                 else:
                     alert_dialog_text = ctx.t("sol_insufficient")
             else:
-                alert_dialog_text = ctx.t("sol_invalid_amount", amount=transfer_sol_amount)
+                alert_dialog_text = ctx.t("invalid_amount_format")
         else:
-            alert_dialog_text = ctx.t("sol_invalid_recipient", addr=recipient_address)
+            alert_dialog_text = ctx.t("invalid_recipient")
     page.show_dialog(
         flet.AlertDialog(
             title=flet.Text(alert_dialog_text),
@@ -1050,7 +1040,7 @@ async def request_airdrop_click(ctx: AppContext, e):
     """Request a 1 SOL devnet/testnet airdrop (balance screen button)."""
     page = ctx.page
     data = e.control.data
-    print(f'****** request_airdrop_sol_button_click >> e.control.data: {data}')
+    log.debug("Requesting airdrop")
     e.control.disabled = True  # блокируем кнопку
     e.control.parent.parent.controls[-1].controls.clear()
     e.control.parent.parent.controls[-1].controls.append(
@@ -1059,18 +1049,20 @@ async def request_airdrop_click(ctx: AppContext, e):
     page.update()
     result_transfer_txt = ''
     sol_balance_after = ''
-    alert_dialog_text = ctx.t("airdrop_no_result", addr=data['wallet_address'])
+    alert_dialog_text = ctx.t("airdrop_failed")
     transfer_sol_amount = ''
     recipient_address = ''
 
     if is_valid_wallet_address(data['wallet_address']):
         result = await request_airdrop(pubkey=data['wallet_address'], lamports=1_000_000_000, network=data['network'])
 
-        alert_dialog_text = ctx.t("airdrop_result", addr=data['wallet_address'], result=result)
+        signature = full_public_id(result, size=64)
+        if signature != "<redacted>":
+            alert_dialog_text = ctx.t("airdrop_result", addr=full_public_id(data["wallet_address"]), result=signature)
 
     page.show_dialog(
         flet.AlertDialog(
-            title=flet.Text(alert_dialog_text),
+            title=flet.Text(alert_dialog_text, selectable=True),
         )
     )
 

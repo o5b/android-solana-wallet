@@ -20,6 +20,7 @@ the existing swap screen.
 """
 from __future__ import annotations
 
+import logging
 from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional
 
@@ -27,6 +28,9 @@ import httpx
 
 from solana.swap import swap as jup_swap, get_quote as jup_get_quote
 from solana.prices import get_prices, SOL_MINT
+
+log = logging.getLogger(__name__)
+
 
 MAINNET_RPC = "https://api.mainnet-beta.solana.com"
 TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"
@@ -68,8 +72,8 @@ def _amount_to_raw(amount: float | str | Decimal, decimals: int) -> int:
     """Convert a user amount to base units without float rounding loss."""
     try:
         value = Decimal(str(amount))
-    except (InvalidOperation, ValueError) as er:
-        raise ValueError("Invalid amount") from er
+    except (InvalidOperation, ValueError):
+        raise ValueError("Invalid amount") from None
     if not value.is_finite() or value <= 0:
         raise ValueError("Amount must be greater than 0")
 
@@ -114,7 +118,7 @@ async def get_stake_quote(
                               (the accumulated-yield indicator: > 1.0 = positive yield)
     """
     if lst_symbol not in LST_TOKENS:
-        raise ValueError(f"Unknown LST: {lst_symbol}")
+        raise ValueError("Unknown LST")
     lst_mint, lst_dec, _ = LST_TOKENS[lst_symbol]
     lamports = _amount_to_raw(amount_sol, 9)
     slippage_bps = _validate_slippage_bps(slippage_bps)
@@ -155,7 +159,7 @@ async def stake_sol(
     wallet. Returns the swap result with ``lst_symbol`` and ``out_amount_lst``.
     """
     if lst_symbol not in LST_TOKENS:
-        raise ValueError(f"Unknown LST: {lst_symbol}")
+        raise ValueError("Unknown LST")
     _require_mainnet(network)
     lst_mint, lst_dec, _ = LST_TOKENS[lst_symbol]
     lamports = _amount_to_raw(amount_sol, 9)
@@ -186,7 +190,7 @@ async def unstake_sol(
     swap. Pass the human-readable LST amount (e.g. 0.5 JitoSOL).
     """
     if lst_symbol not in LST_TOKENS:
-        raise ValueError(f"Unknown LST: {lst_symbol}")
+        raise ValueError("Unknown LST")
     _require_mainnet(network)
     lst_mint, lst_dec, _ = LST_TOKENS[lst_symbol]
     raw = _amount_to_raw(amount_lst, lst_dec)
@@ -238,8 +242,8 @@ async def _get_token_balances(address: str, network: str = MAINNET_RPC) -> Dict[
                         # Aggregate them rather than showing only the last account.
                         human = amount / (10 ** decimals) if decimals else float(amount)
                         out[mint] = out.get(mint, 0.0) + human
-    except Exception as er:
-        print(f"_get_token_balances error: {er}")
+    except Exception:
+        log.warning("Staking token balance lookup failed")
     return out
 
 

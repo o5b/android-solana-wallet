@@ -34,16 +34,20 @@ The 4 ``WalletConnectClient`` callbacks (``signer_resolver`` / ``on_proposal``
 ``ctx`` into the module-level coroutines below.
 """
 
-import json
+import logging
 import os
 
 import flet
 
 from solana.security import WATCH_ONLY_FIELD
+from solana.diagnostics import full_public_id, public_id
 from solana.walletconnect import WalletConnectClient
 from ui.context import AppContext
 from ui.experience import feature, get_experience
 from ui.wallets import load_wallets
+
+log = logging.getLogger(__name__)
+
 
 WC_PROJECT_ID_KEY = "wc.project_id"
 WC_IDENTITY_KEY = "wc.identity_seed"
@@ -144,19 +148,19 @@ def _render_preview(ctx: AppContext, preview: dict, show_program_ids: bool = Fal
         if sim.get("fee_sol") is not None:
             lines.append(ctx.t("sim_fee", fee=sim.get("fee_sol")))
         for ch in (sim.get("sol_changes") or [])[:8]:
-            acct = str(ch.get("account", ""))
-            lines.append(f"SOL Δ {acct[:10]}…: {ch.get('delta_sol', 0):+.9f}")
+            acct = full_public_id(ch.get("account"))
+            lines.append(f"SOL Δ {acct}: {ch.get('delta_sol', 0):+.9f}")
         for ch in (sim.get("token_changes") or [])[:8]:
-            acct = str(ch.get("account", ""))
+            acct = full_public_id(ch.get("account"))
             lines.append(
-                f"Token Δ {acct[:10]}…: {ch.get('delta_amount', '?')} ({ch.get('mint', '')[:8]}…)"
+                f"Token Δ {acct}: {ch.get('delta_amount', '?')} ({full_public_id(ch.get('mint'))})"
             )
         for w in sim.get("warnings") or []:
             lines.append("⚠ " + w)
     if preview.get("message_utf8") is not None:
         lines.append(ctx.t("sim_message", val=preview["message_utf8"]))
     if preview.get("preview_error"):
-        lines.append(ctx.t("sim_preview_error", val=preview["preview_error"]))
+        lines.append(ctx.t("sim_preview_error", val=ctx.t("try_later")))
     return "\n".join(lines)
 
 
@@ -165,11 +169,20 @@ def _render_preview(ctx: AppContext, preview: dict, show_program_ids: bool = Fal
 # ---------------------------------------------------------------------------
 
 
+async def _relay_action(ctx: AppContext, action) -> None:
+    """Handle failures from rejection and disconnect buttons inside Flet callbacks."""
+    try:
+        await action
+    except Exception:
+        log.warning("WalletConnect relay action failed")
+        ctx.page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("wc_relay_failed"))))
+
+
 def _make_disconnect_handler(ctx: AppContext, topic: str):
     async def handler(e):
         client = _wc_state(ctx)["client"]
         if client:
-            await client.disconnect_session(topic)
+            await _relay_action(ctx, client.disconnect_session(topic))
         await _refresh_sessions(ctx)
 
     return handler
@@ -237,17 +250,18 @@ async def _on_proposal(ctx: AppContext, proposal: dict) -> None:
         ctx.safe_update()
         client = _wc_state(ctx)["client"]
         try:
-            topic = await client.approve(proposal["id"], accounts=[dd.value])
-            page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("wc_session_approved", topic=topic[:8]))))
-        except Exception as ex:
-            page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("wc_approve_failed", err=ex))))
+            await client.approve(proposal["id"], accounts=[dd.value])
+            page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("wc_session_approved"))))
+        except Exception:
+            log.warning("Session approval failed")
+            page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("wc_approve_failed", err=ctx.t("try_later")))))
 
     async def do_reject(e):
         dlg_p.open = False
         ctx.safe_update()
         client = _wc_state(ctx)["client"]
         if client:
-            await client.reject(proposal["id"])
+            await _relay_action(ctx, client.reject(proposal["id"]))
 
     dlg_p = flet.AlertDialog(
         title=flet.Text(ctx.t("wc_connect_to", name=meta.get('name', 'dApp'))),
@@ -290,28 +304,31 @@ async def _on_request(ctx: AppContext, session: dict, request: dict, preview: di
         priv = await _resolve_signer(ctx, target)
         if not priv:
             page.show_dialog(
-                flet.AlertDialog(title=flet.Text(ctx.t("wc_no_priv_key", target=target or '?')))
+                flet.AlertDialog(title=flet.Text(ctx.t("wc_no_priv_key", target=public_id(target))))
             )
-            await client.reject_request(rid)
+            await _relay_action(ctx, client.reject_request(rid))
             return
         try:
             await client.approve_request(rid, priv)
             page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("wc_signed_sent"))))
-        except Exception as ex:
-            page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("wc_sign_failed", err=ex))))
-            await client.reject_request(rid)
+        except Exception:
+            log.warning("WalletConnect signing failed")
+            page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("wc_sign_failed", err=ctx.t("check_transaction")))))
+            await _relay_action(ctx, client.reject_request(rid))
 
     async def do_reject(e):
         dlg_r.open = False
         ctx.safe_update()
         client = _wc_state(ctx)["client"]
         if client:
-            await client.reject_request(rid)
+            await _relay_action(ctx, client.reject_request(rid))
 
     sim = preview.get("simulation") or {}
     sim_fail = sim.get("status") == "error"
     content_controls = [
-        flet.Text(ctx.t("wc_account", acct=target or '?'), size=11, selectable=True),
+        # Show the full verified account for the signing decision.
+        flet.Text(ctx.t("wc_account", acct=target if public_id(target) != "<redacted>" else "?"),
+                  size=11, selectable=True),
         flet.Text(preview_text, selectable=True, size=12),
     ]
     if sim_fail:
@@ -322,63 +339,9 @@ async def _on_request(ctx: AppContext, session: dict, request: dict, preview: di
                 size=12,
             )
         )
-    # Developer-only (Phase 5): full simulation logs + raw session/request JSON.
-    # Reuse _wc_mode (already awaited above) — avoids two extra shared_preferences round-trips.
+    # Relay and simulation diagnostics may contain credentials or signed data.
     if feature("sim_detail", _wc_mode):
-        sim_logs = sim.get("logs") or []
-        if sim_logs:
-            content_controls.append(flet.Text("Simulation logs:", size=11, weight=flet.FontWeight.BOLD))
-            log_controls = []
-            for log in sim_logs:
-                log_color = "red" if ("failed" in str(log).lower() or "error" in str(log).lower()) else "grey"
-                log_controls.append(flet.Text(f"• {log}", size=10, color=log_color, selectable=True))
-            content_controls.append(
-                flet.Container(
-                    content=flet.Column(log_controls, spacing=1, scroll=flet.ScrollMode.AUTO),
-                    height=120,
-                    padding=5,
-                    border=flet.Border(
-                        top=flet.BorderSide(1, "black12"),
-                        right=flet.BorderSide(1, "black12"),
-                        bottom=flet.BorderSide(1, "black12"),
-                        left=flet.BorderSide(1, "black12"),
-                    ),
-                    border_radius=5,
-                )
-            )
-        # SECURITY: scrub relay keying material before dumping. The live
-        # WC2 `symkey` (ChaCha20-Poly1305 relay session key) would let
-        # anyone decrypt + forge relay messages for this session — its
-        # topic is public. The other session fields (peer, accounts,
-        # namespaces, public X25519 keys) are dApp-known and safe to show.
-        scrubbed_session = {k: v for k, v in session.items() if k != "symkey"}
-        try:
-            raw_json = json.dumps(
-                {"session": scrubbed_session, "request": request, "simulation": sim},
-                indent=2,
-                default=str,
-            )
-        except Exception:
-            raw_json = "raw JSON unavailable"
-        content_controls.append(flet.Text("Raw session/request JSON:", size=11, weight=flet.FontWeight.BOLD))
-        content_controls.append(
-            flet.Container(
-                content=flet.Column(
-                    [flet.Text(raw_json, size=9, selectable=True, color=flet.Colors.GREY_700)],
-                    spacing=1,
-                    scroll=flet.ScrollMode.AUTO,
-                ),
-                height=160,
-                padding=5,
-                border=flet.Border(
-                    top=flet.BorderSide(1, "black12"),
-                    right=flet.BorderSide(1, "black12"),
-                    bottom=flet.BorderSide(1, "black12"),
-                    left=flet.BorderSide(1, "black12"),
-                ),
-                border_radius=5,
-            )
-        )
+        content_controls.append(flet.Text(ctx.t("log_count", n=len(sim.get("logs") or [])), size=11))
     dlg_r = flet.AlertDialog(
         title=flet.Text(ctx.t("wc_dapp_request", method=method)),
         content=flet.Column(
@@ -434,13 +397,18 @@ async def _ensure_client(ctx: AppContext) -> WalletConnectClient | None:
     )
     await client.start()
     st["client"] = client
-    ctx.controls["wc_status_text"].value = ctx.t("wc_status_ready", cid=client.client_id[:18])
+    ctx.controls["wc_status_text"].value = ctx.t("wc_status_ready")
     ctx.safe_update()
     return client
 
 
 async def wc_connect_click(ctx: AppContext, e) -> None:
-    client = await _ensure_client(ctx)
+    try:
+        client = await _ensure_client(ctx)
+    except Exception:
+        log.warning("WalletConnect startup failed")
+        ctx.page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("wc_pair_failed", err=ctx.t("try_later")))))
+        return
     if client is None:
         ctx.page.show_dialog(
             flet.AlertDialog(
@@ -456,14 +424,20 @@ async def wc_connect_click(ctx: AppContext, e) -> None:
         await client.pair(uri)
         ctx.controls["wc_status_text"].value = ctx.t("wc_status_pairing")
         ctx.safe_update()
-    except Exception as ex:
-        ctx.page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("wc_pair_failed", err=ex))))
+    except Exception:
+        log.warning("WalletConnect pairing failed")
+        ctx.page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("wc_pair_failed", err=ctx.t("try_later")))))
 
 
 async def wc_save_pid_click(ctx: AppContext, e) -> None:
     pid = (ctx.controls["wc_pid_input"].value or "").strip()
     if pid:
-        await ctx.page.shared_preferences.set(WC_PROJECT_ID_KEY, pid)
+        try:
+            await ctx.page.shared_preferences.set(WC_PROJECT_ID_KEY, pid)
+        except Exception:
+            log.warning("WalletConnect project storage failed")
+            ctx.page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("storage_failed"))))
+            return
         ctx.page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("wc_pid_saved"))))
 
 
@@ -484,7 +458,7 @@ def build_wc_page(ctx: AppContext) -> flet.View:
     builders.
     """
     wc_uri_input = flet.TextField(label=ctx.t("wc_uri_label"), width=340, multiline=True, max_lines=3)
-    wc_pid_input = flet.TextField(label="WalletConnect projectId", width=300)
+    wc_pid_input = flet.TextField(label="WalletConnect projectId", width=300, password=True)
     wc_status_text = flet.Text(ctx.t("wc_status_idle"), size=12, selectable=True)
     wc_sessions_list = flet.Column(spacing=8)
     ctx.controls["wc_uri_input"] = wc_uri_input
@@ -537,7 +511,12 @@ def build_wc_page(ctx: AppContext) -> flet.View:
 async def wc_enter(ctx: AppContext) -> None:
     """Refresh the WC page on entry: reload saved projectId, refresh the
     active-sessions list, and ensure the relay client is started."""
-    pid = await _get_project_id(ctx)
-    ctx.controls["wc_pid_input"].value = pid or ""
-    await _refresh_sessions(ctx)
-    await _ensure_client(ctx)
+    try:
+        pid = await _get_project_id(ctx)
+        ctx.controls["wc_pid_input"].value = pid or ""
+        await _refresh_sessions(ctx)
+        await _ensure_client(ctx)
+    except Exception:
+        log.warning("WalletConnect initialization failed")
+        ctx.controls["wc_status_text"].value = ctx.t("wc_pair_failed", err=ctx.t("try_later"))
+        ctx.safe_update()

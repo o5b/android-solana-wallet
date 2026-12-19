@@ -15,11 +15,16 @@ The component never raises: a failed fee-levels fetch falls back to safe
 defaults.
 """
 
+import logging
+
 import flet
 
 from solana.balance import get_priority_fee_levels
 from ui.context import AppContext
 from ui.experience import feature, get_experience
+
+
+log = logging.getLogger(__name__)
 
 
 async def make_priority_fee_block(
@@ -47,8 +52,8 @@ async def make_priority_fee_block(
 
     try:
         levels = await get_priority_fee_levels(account_for_fees, network)
-    except Exception as er:
-        print(f'priority fee levels fetch failed, using defaults: {er}')
+    except Exception:
+        log.warning("Priority fee lookup failed, using defaults")
         levels = {'low': 1_000, 'medium': 5_000, 'high': 25_000, 'max': 25_000}
 
     state = {'micro_lamports': 0}

@@ -86,13 +86,15 @@ async def get_order(
     async with httpx.AsyncClient(timeout=30) as client:
         resp = await client.get(f"{JUP_API}/order", params=params, headers=_HEADERS)
     if resp.status_code != 200:
-        raise Exception(f"Jupiter /order failed: HTTP {resp.status_code} {resp.text[:200]}")
+        raise Exception("Jupiter order HTTP failure")
     order = resp.json()
     # Jupiter returns some order failures (for example, insufficient funds) as
     # HTTP 200 JSON with an empty ``transaction``. Do not let callers try to
     # sign that empty payload and report a misleading base64/signing error.
     if order.get("error") or order.get("errorMessage"):
-        raise Exception(f"Jupiter /order error: {order.get('errorMessage') or order['error']}")
+        if (order.get("errorMessage") or order.get("error")) == "Insufficient funds":
+            raise Exception("Jupiter /order error: Insufficient funds")
+        raise Exception("Jupiter order rejected")
     if not order.get("transaction"):
         raise Exception("Jupiter /order returned no transaction")
     return order
@@ -121,7 +123,7 @@ async def get_quote(
             "https://lite-api.jup.ag/swap/v1/quote", params=params, headers=_HEADERS
         )
     if resp.status_code != 200:
-        raise Exception(f"Jupiter quote failed: HTTP {resp.status_code} {resp.text[:200]}")
+        raise Exception("Jupiter quote HTTP failure")
     return resp.json()
 
 
@@ -160,7 +162,7 @@ async def send_raw_transaction(raw_tx: bytes, network: str = _MAINNET) -> str:
         resp = await client.post(network, json=payload)
     data = resp.json()
     if data.get("error"):
-        raise Exception(f"sendTransaction RPC error: {data['error']}")
+        raise Exception("sendTransaction RPC failed")
     return data["result"]
 
 
@@ -193,7 +195,6 @@ async def swap(
     # selected route contains an untrusted program, but never sign that route.
     # This preserves the allowlist boundary without making a safe alternative
     # route unavailable merely because a transient route was selected first.
-    last_unknown = set()
     for _ in range(_SAFE_ORDER_ATTEMPTS):
         order = await get_order(input_mint, output_mint, amount, signer_address, slippage_bps)
         wire = base64.b64decode(order["transaction"])
@@ -203,10 +204,9 @@ async def swap(
         unknown = program_ids - ALLOWED_PROGRAM_IDS
         if not unknown:
             break
-        last_unknown = unknown
     else:
         raise ValueError(
-            f"order transaction contains untrusted program(s): {sorted(last_unknown)}; refusing to sign"
+            "Order transaction contains untrusted programs, refusing to sign"
         )
 
     signed_raw = sign_order_transaction(order, private_key_hex)

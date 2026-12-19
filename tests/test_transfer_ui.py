@@ -175,7 +175,7 @@ def test_resolve_recipient_sol_error():
         msg = asyncio.run(run())
     finally:
         transfer.resolve_sns_name = orig
-    check("SNS error re-raised as ValueError", msg == "no such name")
+    check("SNS error re-raised as ValueError", msg == "SNS resolution failed")
 
 
 # =============================== resolve_signing_key ========================

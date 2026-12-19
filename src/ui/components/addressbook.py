@@ -29,8 +29,8 @@ import flet
 
 from solana.address_check import check_address_poisoning
 from solana.validators import is_valid_wallet_address
+from solana.diagnostics import full_public_id
 from ui.context import AppContext
-from ui.formatting import short_addr
 
 #: ``shared_preferences`` key under which the contacts JSON list is stored.
 ADDRESSBOOK_KEY = "addressbook.contacts"
@@ -67,7 +67,7 @@ async def ab_add(ctx: AppContext, name: str, address: str, note: str = "") -> tu
     if not address:
         return False, ctx.t("ab_err_address")
     if not is_valid_wallet_address(address):
-        return False, ctx.t("ab_err_invalid_addr", addr=address)
+        return False, ctx.t("invalid_recipient")
     contacts = await ab_load(ctx)
     for c in contacts:
         if (c.get("address") or "").strip() == address:
@@ -216,7 +216,7 @@ async def open_contact_picker(ctx: AppContext, on_pick) -> None:
                 flet.Icon(flet.Icons.CONTACT_PAGE_OUTLINED, size=18, color=flet.Colors.BLUE),
                 flet.Column([
                     flet.Text(name if name else ctx.t("no_name"), size=14, weight=flet.FontWeight.BOLD),
-                    flet.Text(short_addr(addr), size=10, color=flet.Colors.GREY_700, selectable=True),
+                    flet.Text(full_public_id(addr), size=10, color=flet.Colors.GREY_700, selectable=True),
                 ] + ([flet.Text(note, size=10, color=flet.Colors.GREY_500, selectable=True)] if note else []),
                     spacing=0, tight=True),
             ], wrap=True),
@@ -253,7 +253,7 @@ async def open_save_contact_dialog(ctx: AppContext, address: str) -> None:
         modal=True,
         title=flet.Text(ctx.t("ab_save_title")),
         content=flet.Column([
-            flet.Text(ctx.t("info_address", val=short_addr(address)), selectable=True, size=12),
+            flet.Text(ctx.t("info_address", val=full_public_id(address)), selectable=True, size=12),
             name_tf,
         ], tight=True),
         actions=[
@@ -305,7 +305,7 @@ async def maybe_block_for_poisoning(ctx: AppContext, recipient_raw: str, rerun) 
             lines.append(f"[{w['severity'].upper()}] {lbl}{reason}")
     content_lines = [
         flet.Text(ctx.t("poison_recipient_warn"), size=13, weight=flet.FontWeight.BOLD),
-        flet.Text(ctx.t("poison_entered", val=res['normalized'] or addr), size=11, selectable=True, color=flet.Colors.GREY_800),
+        flet.Text(ctx.t("poison_entered", val=res["normalized"] if is_valid_wallet_address(res["normalized"]) else "<redacted>"), size=11, selectable=True, color=flet.Colors.GREY_800),
         flet.Text("\n".join(lines), size=11, selectable=True,
                   color=flet.Colors.RED_700 if is_danger else flet.Colors.ORANGE_800),
         flet.Text(ctx.t("poison_explain"), size=11, color=flet.Colors.GREY_700),

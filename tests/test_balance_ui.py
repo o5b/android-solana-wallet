@@ -564,7 +564,7 @@ def test_get_history_pro_expandable():
                     "block_time": 1700000000,
                     "tx_type": "TRANSFER",
                     "success": True,
-                    "signature": "sigXYZ",
+                    "signature": "1" * 64,
                     "sol_change": 0.5,
                     "fee": 0.000005,
                 },
@@ -579,7 +579,7 @@ def test_get_history_pro_expandable():
         _restore_history(monkey)
 
     texts = walk_text_pieces(ctx.controls["el_token_balance_data"])
-    check("Pro: Signature shown in expandable", any("sigXYZ" in t for t in texts))
+    check("Pro: full Signature shown in expandable", any("1" * 64 in t for t in texts))
     check("Pro: Fee shown", any("Fee" in t for t in texts))
 
 
@@ -609,6 +609,8 @@ def test_get_history_developer_includes_csv_button():
 
     texts = walk_text_pieces(ctx.controls["el_token_balance_data"])
     check("Dev: Save History as CSV button shown", any("Save History as CSV" in t for t in texts))
+    check("Dev: remote logs summarized", any("Log entries: 1" in t for t in texts)
+          and not any("log1" in t for t in texts))
     check("Dev: Slot/Version/CU shown", any("Slot" in t and "Version" in t for t in texts))
 
 

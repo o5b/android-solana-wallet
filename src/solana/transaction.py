@@ -128,7 +128,7 @@ class Transaction:
             elif isinstance(arg, TransactionInstruction):
                 self.instructions.append(arg)
             else:
-                raise ValueError("invalid instruction arg:", arg)
+                raise ValueError("invalid instruction argument")
 
         return self
 
@@ -161,7 +161,7 @@ class Transaction:
         for instruction in self.instructions:
 
             if not instruction.program_id:
-                raise AttributeError("invalid instruction:", instruction)
+                raise AttributeError("invalid instruction")
 
             # Update `is_signer` and `is_writable` as iterate through instructions
             for key in instruction.keys:
@@ -286,7 +286,7 @@ class Transaction:
             if isinstance(partial_signer, Keypair):
                 sig = partial_signer.sign(sign_data).signature
                 if len(sig) != SIG_LENGTH:
-                    raise RuntimeError("signature has invalid length", sig)
+                    raise RuntimeError("signature has invalid length")
                 self.signatures[idx].signature = sig
 
     def sign(self, *signers: Keypair) -> None:
@@ -306,10 +306,10 @@ class Transaction:
     def add_signature(self, pubkey: PublicKey, signature: bytes) -> None:
         """Add an externally created signature to a transaction."""
         if len(signature) != SIG_LENGTH:
-            raise ValueError("signature has invalid length", signature)
+            raise ValueError("signature has invalid length")
         idx = next((i for i, sig_pair in enumerate(self.signatures) if sig_pair.pubkey == pubkey), None)
         if idx is None:
-            raise ValueError("unknown signer: ", str(pubkey))
+            raise ValueError("unknown signer")
         self.signatures[idx].signature = signature
 
     def add_signer(self, signer: Keypair) -> None:
@@ -380,7 +380,7 @@ class Transaction:
         # Encode signatures
         for sig_pair in self.signatures:
             if sig_pair.signature and len(sig_pair.signature) != SIG_LENGTH:
-                raise RuntimeError("signature has invalid length", sig_pair.signature)
+                raise RuntimeError("signature has invalid length")
 
             if not sig_pair.signature:
                 wire_transaction.extend(bytearray(SIG_LENGTH))

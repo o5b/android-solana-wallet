@@ -69,12 +69,14 @@ INVARIANTS preserved
 """
 
 import asyncio
+import logging
 import json
 from datetime import datetime
 
 import flet
 
 from solana.balance import get_sol_spl_balance
+from solana.diagnostics import full_public_id, public_id
 from solana.history_csv import transaction_history_to_csv
 from solana.prices import enrich_balance_result_with_prices, fmt_change, fmt_usd
 from solana.security import WATCH_ONLY_FIELD
@@ -94,6 +96,9 @@ from ui.components.transfer import (
 from ui.context import AppContext
 from ui.experience import feature, get_experience
 from ui.qr import generate_qr_base64
+
+log = logging.getLogger(__name__)
+
 
 #: Mainnet RPC URL (used by the balance screen's "Swap" button disabled-flag).
 _MAINNET_RPC = "https://api.mainnet-beta.solana.com"
@@ -148,10 +153,18 @@ async def get_storage_data(ctx: AppContext, prefix: str = "") -> list:
     """
     page = ctx.page
     data_list: list = []
-    keys = await page.shared_preferences.get_keys(prefix)
-    print(f"keys: {keys}")
+    try:
+        keys = await page.shared_preferences.get_keys(prefix)
+    except Exception:
+        log.warning("Wallet listing failed")
+        page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("storage_failed"))))
+        return []
     for key in keys:
-        val = await page.shared_preferences.get(key)
+        try:
+            val = await page.shared_preferences.get(key)
+        except Exception:
+            log.warning("Wallet read failed")
+            continue
         if isinstance(val, str):
             try:
                 val = json.loads(val)
@@ -160,7 +173,7 @@ async def get_storage_data(ctx: AppContext, prefix: str = "") -> list:
         if isinstance(val, dict):
             val["storage_key"] = key
         data_list.append(val)
-    print(f"data_list: {data_list}")
+    log.debug("Preferences loaded records=%d", len(data_list))
     return data_list
 
 
@@ -169,7 +182,6 @@ async def get_storage_data(ctx: AppContext, prefix: str = "") -> list:
 async def get_wallets_cards(ctx: AppContext) -> flet.ListView:
     """Render the homepage wallet list (one Card per wallet)."""
     wallets = await get_storage_data(ctx, prefix="wallet.")
-    print(f"wallets: {wallets}")
 
     # Group 5 rule #7: named async def adapter (NOT a lambda) so flet awaits it.
     async def _go_to_address_page(ev):
@@ -177,6 +189,9 @@ async def get_wallets_cards(ctx: AppContext) -> flet.ListView:
 
     lv = flet.ListView(expand=1, spacing=10, padding=20, auto_scroll=True)
     for wallet in wallets:
+        if not isinstance(wallet, dict) or not isinstance(wallet.get("address_base58"), str):
+            log.warning("Skipping malformed wallet card")
+            continue
         lv.controls.append(
             flet.Card(
                 content=flet.Container(
@@ -189,7 +204,7 @@ async def get_wallets_cards(ctx: AppContext) -> flet.ListView:
                                 text_align=flet.TextAlign.RIGHT,
                                 spans=[
                                     flet.TextSpan(
-                                        f'{wallet["name"]}',
+                                        wallet.get("name") if isinstance(wallet.get("name"), str) else "",
                                         flet.TextStyle(size=12, weight=flet.FontWeight.BOLD),
                                     ),
                                 ],
@@ -201,7 +216,7 @@ async def get_wallets_cards(ctx: AppContext) -> flet.ListView:
                                 text_align=flet.TextAlign.RIGHT,
                                 spans=[
                                     flet.TextSpan(
-                                        f'{wallet["description"]}',
+                                        wallet.get("description") if isinstance(wallet.get("description"), str) else "",
                                         flet.TextStyle(size=12, weight=flet.FontWeight.BOLD),
                                     ),
                                 ],
@@ -251,7 +266,12 @@ async def delete_wallet_click(ctx: AppContext, e):
     page = ctx.page
     wallet = e.control.data
     if "storage_key" in wallet:
-        await page.shared_preferences.remove(wallet["storage_key"])
+        try:
+            await page.shared_preferences.remove(wallet["storage_key"])
+        except Exception:
+            log.warning("Wallet deletion failed")
+            page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("del_err"))))
+            return
         page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("wallet_deleted_ok"))))
         await page.push_route("/")
 
@@ -269,7 +289,12 @@ async def wallet_info_click(ctx: AppContext, e):
         if "storage_key" in wallet:
             wallet["name"] = tf_name.value
             wallet["description"] = tf_desc.value
-            await page.shared_preferences.set(wallet["storage_key"], json.dumps(wallet))
+            try:
+                await page.shared_preferences.set(wallet["storage_key"], json.dumps(wallet))
+            except Exception:
+                log.warning("Wallet update failed")
+                page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("wallet_save_failed"))))
+                return
             dlg_info.open = False
             page.update()
             await page.push_route("/")
@@ -360,7 +385,7 @@ async def show_qr_click(ctx: AppContext, e):
 async def go_to_address_page(ctx: AppContext, e):
     """Build the per-wallet address page into ``ctx.controls["el_address_page"]``."""
     page = ctx.page
-    print(f"****** go_to_address_page e.control.data: {e.control.data}")
+    log.debug("Opening wallet details")
     wallet = e.control.data
     el_address_page = ctx.controls["el_address_page"]
     el_token_balance_data = ctx.controls["el_token_balance_data"]
@@ -406,7 +431,7 @@ async def go_to_address_page(ctx: AppContext, e):
                     size=16, font_family="Georgia", text_align=flet.TextAlign.RIGHT,
                     spans=[
                         flet.TextSpan(
-                            f'{wallet["name"]}',
+                            wallet.get("name") if isinstance(wallet.get("name"), str) else "",
                             flet.TextStyle(size=12, weight=flet.FontWeight.BOLD),
                         ),
                     ],
@@ -420,7 +445,7 @@ async def go_to_address_page(ctx: AppContext, e):
                     size=16, font_family="Georgia", text_align=flet.TextAlign.RIGHT,
                     spans=[
                         flet.TextSpan(
-                            f'{wallet["description"]}',
+                            wallet.get("description") if isinstance(wallet.get("description"), str) else "",
                             flet.TextStyle(size=12, weight=flet.FontWeight.BOLD),
                         ),
                     ],
@@ -533,7 +558,7 @@ async def get_history_button_click(ctx: AppContext, e):
     csv_file_picker = ctx.controls["csv_file_picker"]
     try:
         wallet = e.control.data
-        print(f"****** address >> get_history_button_click: {wallet}")
+        log.debug("Loading transaction history")
         el_token_balance_data.controls.clear()
         page.update()
 
@@ -568,7 +593,7 @@ async def get_history_button_click(ctx: AppContext, e):
             history_data = await get_transaction_history(wallet["address_base58"], net_url)
 
             if "error" in history_data:
-                tmp_history_result.append(flet.Text(ctx.t("error_prefix", err=history_data['error']), color="red"))
+                tmp_history_result.append(flet.Text(ctx.t("err_loading_history"), color="red"))
             elif "result" in history_data and history_data["result"]:
                 csv_history.append((net_name, history_data["result"]))
                 for tx in history_data["result"]:
@@ -601,7 +626,7 @@ async def get_history_button_click(ctx: AppContext, e):
                             spl_sign = "+" if change > 0 else ""
 
                             # Если символ найден, используем его, иначе режем mint адрес
-                            display_name = spl.get("symbol") or f"{spl['mint'][:4]}...{spl['mint'][-4:]}"
+                            display_name = spl.get("symbol") or public_id(spl.get("mint"))
 
                             balance_spans.append(
                                 flet.TextSpan(
@@ -649,7 +674,7 @@ async def get_history_button_click(ctx: AppContext, e):
 
                         details_inner = [
                             flet.Divider(thickness=1),
-                            flet.Text(ctx.t("signature_label", sig=tx_data['signature']), selectable=True, size=12, italic=True),
+                            flet.Text(ctx.t("signature_label", sig=full_public_id(tx_data.get("signature"), size=64)), selectable=True, size=12, italic=True),
                             flet.Text(
                                 ctx.t(
                                     "history_status_fee",
@@ -661,47 +686,21 @@ async def get_history_button_click(ctx: AppContext, e):
                             ),
                         ]
                         if show_tech:
-                            # Формируем логи в виде прокручиваемого списка
-                            logs_controls = [flet.Text(ctx.t("logs_label"), size=12, weight=flet.FontWeight.BOLD)]
-                            if tx_data.get("logs"):
-                                for log in tx_data["logs"]:
-                                    # Подсвечиваем ошибки красным для удобства
-                                    log_color = (
-                                        "red"
-                                        if "failed" in log.lower() or "error" in log.lower()
-                                        else "grey"
-                                    )
-                                    logs_controls.append(
-                                        flet.Text(f"• {log}", size=10, color=log_color, selectable=True)
-                                    )
-                            else:
-                                logs_controls.append(flet.Text(ctx.t("no_logs"), size=10, color="grey"))
-
-                            # Оборачиваем логи в Column с фиксированной высотой и скроллом
-                            logs_column = flet.Container(
-                                content=flet.Column(logs_controls, spacing=2, scroll=flet.ScrollMode.AUTO),
-                                height=100,
-                                padding=5,
-                                border=flet.Border(
-                                    top=flet.BorderSide(1, "black12"),
-                                    right=flet.BorderSide(1, "black12"),
-                                    bottom=flet.BorderSide(1, "black12"),
-                                    left=flet.BorderSide(1, "black12"),
-                                ),
-                                border_radius=5,
-                            )
+                            slot = tx_data.get("slot")
+                            version = tx_data.get("version")
+                            units = tx_data.get("compute_units")
                             details_inner.append(
                                 flet.Text(
                                     ctx.t(
                                         "slot_version_cu",
-                                        slot=tx_data.get('slot'),
-                                        version=tx_data.get('version'),
-                                        cu=tx_data.get('compute_units'),
+                                        slot=slot if type(slot) is int else "?",
+                                        version=version if type(version) is int or version == "legacy" else "?",
+                                        cu=units if type(units) is int else "?",
                                     ),
                                     size=12, color="blue",
                                 )
                             )
-                            details_inner.append(logs_column)
+                            details_inner.append(flet.Text(ctx.t("log_count", n=len(tx_data.get("logs") or [])), size=12))
 
                         # Скрытая колонка с деталями
                         details_col = flet.Column(visible=False, controls=details_inner)
@@ -784,8 +783,8 @@ async def get_history_button_click(ctx: AppContext, e):
         el_token_balance_data.controls.extend(tmp_history_result)
         e.control.disabled = False  # разблокируем кнопку
 
-    except Exception as er:
-        print(f"Error get_history_button_click: {er}")
+    except Exception:
+        log.warning("Transaction history failed")
         page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("err_loading_history"))))
         e.control.disabled = False
     finally:
@@ -830,19 +829,17 @@ async def get_balance_button_click(ctx: AppContext, e):
 
     try:
         wallet = e.control.data
-        print(f"****** address >> get_balance_button_click: {wallet}")
         el_token_balance_data.controls.clear()
         page.update()
         # Walk the address-page network checkboxes (shared helper).
         networks = _collect_selected_networks(e)
-        print(f"networks: {networks}")
+        log.debug("Loading balance networks=%d", len(networks))
         e.control.disabled = True   # блокируем кнопку
         el_token_balance_data.controls.append(
             flet.Row([flet.ProgressRing(), flet.Text(ctx.t("please_wait"))], alignment=flet.MainAxisAlignment.CENTER)
         )
         page.update()
         tmp_balance_result = []
-        start = datetime.now()
         # Progressive disclosure (Phase 5): SPL tokens, the spam filter and
         # the raw token dump are Pro/Developer-only. Simple mode shows just
         # the native SOL rows + the USD portfolio banner, so it also skips
@@ -857,15 +854,14 @@ async def get_balance_button_click(ctx: AppContext, e):
             include_transfer_cost=show_spl,
             include_image_bytes=show_spl,
         )
-        print(f"****** get_sol_spl_balance result: {result}")
+        log.debug("Balance results=%d", len(result))
 
         # USD pricing (Jupiter Price API v3). Values are attached only to
         # mainnet entries — devnet/testnet holdings have no real value.
         try:
             price_info = await enrich_balance_result_with_prices(result)
-            print(f"****** price_info: {price_info}")
-        except Exception as price_er:
-            print(f"price enrichment skipped: {price_er}")
+        except Exception:
+            log.warning("Price enrichment skipped")
             price_info = {"total_usd": 0.0, "priced": 0, "tokens": 0, "mainnet": False}
 
         # Spam / scam token filter. Runs AFTER pricing so it can use the
@@ -877,9 +873,8 @@ async def get_balance_button_click(ctx: AppContext, e):
         if show_spl:
             try:
                 spam_info = await enrich_balance_result_with_spam_filter(result)
-                print(f"****** spam_info: {spam_info}")
-            except Exception as spam_er:
-                print(f"spam enrichment skipped: {spam_er}")
+            except Exception:
+                log.warning("Spam enrichment skipped")
                 spam_info = {"spam": 0, "suspicious": 0, "flagged": 0, "total": 0}
 
         for i, r in enumerate(result):
@@ -1222,17 +1217,17 @@ async def get_balance_button_click(ctx: AppContext, e):
         _balance_controls.extend(tmp_balance_result)
         el_token_balance_data.controls.extend(_balance_controls)
         e.control.disabled = False  # разблокируем кнопку
-        print(f"time: {datetime.now() - start} sec")
+        log.debug("Balance display complete")
         page.show_dialog(
             flet.AlertDialog(
-                title=flet.Text(ctx.t("balance_received_ok", addr=wallet['address_base58'])),
+                title=flet.Text(ctx.t("balance_received_ok", addr=full_public_id(wallet.get("address_base58")))),
             )
         )
-    except Exception as er:
-        print(f"Error get_balance_button_click: {er}")
+    except Exception:
+        log.warning("Balance display failed")
         el_token_balance_data.controls.clear()
         el_token_balance_data.controls.append(
-            flet.Text(ctx.t("error_prefix", err=er), color=flet.Colors.RED, size=14)
+            flet.Text(ctx.t("balance_load_failed"), color=flet.Colors.RED, size=14)
         )
         try:
             e.control.disabled = False

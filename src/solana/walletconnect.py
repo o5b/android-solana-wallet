@@ -206,7 +206,7 @@ class WalletConnectClient:
         # Prefer the dApp-provided topic (it equals hash_key(symkey)); store the symkey.
         self._pairings[topic] = {"symkey": symkey}
         await self.relay.subscribe(topic)
-        log.info("paired on topic %s, awaiting proposal", topic[:10] + "…")
+        log.info("Paired, awaiting proposal")
         return topic
 
     # --------------------------------------------------------------- proposals
@@ -226,7 +226,7 @@ class WalletConnectClient:
         """
         proposal = self._proposals.pop(proposal_id, None)
         if proposal is None:
-            raise WalletConnectError(f"no pending proposal {proposal_id}")
+            raise WalletConnectError("No pending proposal")
         params = proposal.get("params", {})
         proposer = params.get("proposer", {})
         proposer_pub = proposer.get("publicKey")
@@ -307,7 +307,7 @@ class WalletConnectClient:
         self._sessions[session_topic]["acknowledged"] = True
         if self.on_session:
             await self.on_session("approved", self._sessions[session_topic])
-        log.info("session settled on topic %s", session_topic[:10] + "…")
+        log.info("Session settled")
         return session_topic
 
     async def reject(self, proposal_id: int, *, reason: str = "USER_REJECTED") -> None:
@@ -340,8 +340,8 @@ class WalletConnectClient:
                 tag=TAG_SESSION_DELETE,
                 ttl=TTL_PING,
             )
-        except Exception as e:  # noqa: BLE001
-            log.warning("sessionDelete publish failed: %r", e)
+        except Exception:  # noqa: BLE001
+            log.warning("Session deletion publish failed")
         await self.relay.unsubscribe(session_topic)
         if self.on_session:
             await self.on_session("deleted", session)
@@ -350,7 +350,7 @@ class WalletConnectClient:
     async def respond_request(self, request_id: int, result: Any) -> None:
         req = self._pending_req.pop(request_id, None)
         if req is None:
-            raise WalletConnectError(f"no pending request {request_id}")
+            raise WalletConnectError("No pending request")
         session = self._sessions.get(req["topic"])
         if session is None:
             raise WalletConnectError("session for request vanished")
@@ -382,7 +382,7 @@ class WalletConnectClient:
         """Sign + respond to a pending ``solana_*`` request with the given key."""
         req = self._pending_req.get(request_id)
         if req is None:
-            raise WalletConnectError(f"no pending request {request_id}")
+            raise WalletConnectError("No pending request")
         result = await self._execute_method(req["method"], req["params"], req.get("chain_id"), signer_private_hex)
         await self.respond_request(request_id, result)
 
@@ -411,12 +411,12 @@ class WalletConnectClient:
         topic = data["topic"]
         symkey = self._symkey_for_topic(topic)
         if symkey is None:
-            log.debug("message on unknown topic %s", topic[:8] + "…")
+            log.debug("Message on unknown topic")
             return
         try:
             payload = crypto.decode_payload(data["message"], symkey)
-        except Exception as e:  # noqa: BLE001
-            log.warning("failed to decrypt message on %s: %r", topic[:8] + "…", e)
+        except Exception:  # noqa: BLE001
+            log.warning("Message decryption failed")
             return
         await self._dispatch(topic, payload)
 
@@ -434,10 +434,10 @@ class WalletConnectClient:
             elif method == "wc_sessionDelete":
                 await self._on_delete(topic, rpc_id)
             else:
-                log.debug("unhandled method %s", method)
+                log.debug("Unhandled method")
         else:
             # Response to one of our outgoing requests (settle ack, etc.).
-            log.debug("received response for id=%s", rpc_id)
+            log.debug("Received response")
 
     async def _on_propose(self, pairing_topic: str, payload: Dict[str, Any]) -> None:
         params = payload.get("params", {})
@@ -451,20 +451,17 @@ class WalletConnectClient:
             "relays": params.get("relays", []),
         }
         self._proposals[proposal["id"]] = proposal
-        log.info(
-            "session proposal from %s",
-            (proposal.get("proposer", {}).get("metadata", {}) or {}).get("name", "unknown dApp"),
-        )
+        log.info("Session proposal received")
         if self.on_proposal:
             try:
                 await self.on_proposal(proposal)
-            except Exception as e:  # noqa: BLE001
-                log.exception("on_proposal handler raised: %r", e)
+            except Exception:  # noqa: BLE001
+                log.warning("Proposal callback failed")
 
     async def _on_session_request(self, topic: str, payload: Dict[str, Any]) -> None:
         session = self._sessions.get(topic)
         if session is None:
-            log.warning("sessionRequest on unknown session %s", topic[:8] + "…")
+            log.warning("Request on unknown session")
             return
         params = payload.get("params", {}) or {}
         inner = params.get("request", {}) or {}
@@ -473,7 +470,7 @@ class WalletConnectClient:
         chain_id = params.get("chainId") or inner.get("chainId")
         rpc_id = payload.get("id")
         if method not in SOLANA_METHODS:
-            log.warning("rejecting unsupported session method %s", method)
+            log.warning("Rejecting unsupported session method")
             err = SDK_ERRORS["UNSUPPORTED_METHODS"]
             await self._publish_jsonrpc(
                 topic,
@@ -495,8 +492,8 @@ class WalletConnectClient:
         if self.on_request:
             try:
                 await self.on_request(session, request, preview)
-            except Exception as e:  # noqa: BLE001
-                log.exception("on_request handler raised: %r", e)
+            except Exception:  # noqa: BLE001
+                log.warning("Request callback failed")
                 # Don't orphan the request: tell the dApp we rejected it.
                 try:
                     await self.reject_request(rpc_id, reason="USER_REJECTED")
@@ -547,8 +544,8 @@ class WalletConnectClient:
                 preview["message_utf8"] = _maybe_utf8(_extract_message(params))
             elif method == "solana_signIn":
                 preview["siws"] = params if isinstance(params, dict) else None
-        except Exception as e:  # noqa: BLE001
-            preview["preview_error"] = repr(e)
+        except Exception:  # noqa: BLE001
+            preview["preview_error"] = "Preview unavailable"
         return preview
 
     async def _execute_method(
@@ -585,7 +582,7 @@ class WalletConnectClient:
                 signer_private_hex, tx_b64, network, allow_unknown_programs=True, confirm=False
             )
             return {"signature": res["signature"]}
-        raise WalletConnectError(f"unsupported method {method}")
+        raise WalletConnectError("Unsupported method")
 
 
 # ---------------------------------------------------------------------------
@@ -618,8 +615,8 @@ def _safe_preview_transaction(tx_b64: str) -> Dict[str, Any]:
         from solana.wallet_standard import preview_transaction
 
         return preview_transaction(tx_b64)
-    except Exception as e:  # noqa: BLE001
-        return {"error": repr(e)}
+    except Exception:  # noqa: BLE001
+        return {"error": "Transaction preview failed"}
 
 
 async def _safe_simulate(
@@ -629,8 +626,8 @@ async def _safe_simulate(
         from solana.simulation import analyze_transaction
 
         return await analyze_transaction(tx_b64, network, signer_pubkey=signer_pubkey)
-    except Exception as e:  # noqa: BLE001
-        return {"simulation_failed": repr(e)}
+    except Exception:  # noqa: BLE001
+        return {"simulation_failed": "Simulation unavailable"}
 
 
 def _first_signature_base58(signed_tx_b64: str) -> str:

@@ -318,12 +318,11 @@ def sign_transaction(
         )
     if preview["fee_payer"] != str(kp.public_key):
         raise ValueError(
-            f"transaction fee payer {preview['fee_payer']} does not match "
-            f"signer {kp.public_key}"
+            "transaction fee payer does not match signer"
         )
     if preview["unknown_programs"] and not allow_unknown_programs:
         raise ValueError(
-            f"transaction invokes unverified program(s): {preview['unknown_programs']}; "
+            "transaction invokes unverified programs; "
             "pass allow_unknown_programs=True after user-approved simulation"
         )
     signed_raw = sign_base64(transaction_b64, kp, require_single_signer=require_single_signer)
@@ -534,7 +533,7 @@ def sign_in_with_solana(private_key_hex: str, payload: Union[SIWSPayload, Dict[s
     signer_address = str(_to_keypair(private_key_hex).public_key)
     if payload.address != signer_address:
         raise ValueError(
-            f"SIWS address {payload.address} does not match signing key {signer_address}"
+            "SIWS address does not match signing key"
         )
 
     message = format_siws_message(payload)

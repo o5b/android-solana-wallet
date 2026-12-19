@@ -23,13 +23,17 @@ which resolves the key itself).
 """
 
 import asyncio
+import logging
 
 import flet
 
 from solana.nft import get_nfts
+from solana.diagnostics import public_id
 from ui.context import AppContext
-from ui.formatting import short_addr
 from ui.wallets import load_wallets
+
+log = logging.getLogger(__name__)
+
 
 _MAINNET = "https://api.mainnet-beta.solana.com"
 _TESTNET = "https://api.testnet.solana.com"
@@ -120,7 +124,7 @@ async def nft_enter(ctx: AppContext, open_spl_page) -> None:
         options=[
             flet.dropdown.Option(
                 key=w['address_base58'],
-                text=f"{w.get('name') or ctx.t('wallet_dd_label')} · {short_addr(w['address_base58'])}",
+                text=f"{w.get('name') or ctx.t('wallet_dd_label')} · {public_id(w['address_base58'])}",
             )
             for w in wallets
         ],
@@ -181,7 +185,7 @@ async def nft_enter(ctx: AppContext, open_spl_page) -> None:
 
         mint_row = flet.Row(
             [
-                flet.Text(ctx.t("nft_mint_label", mint=short_addr(nft.get('mint', ''))), size=11, selectable=True, color=flet.Colors.GREY_700),
+                flet.Text(ctx.t("nft_mint_label", mint=public_id(nft.get('mint', ''))), size=11, selectable=True, color=flet.Colors.GREY_700),
                 flet.IconButton(
                     icon=flet.Icons.CONTENT_COPY, icon_size=16, tooltip=ctx.t("copy_mint"),
                     on_click=lambda ev: asyncio.create_task(page.clipboard.set(nft.get('mint', ''))),
@@ -248,10 +252,10 @@ async def nft_enter(ctx: AppContext, open_spl_page) -> None:
         page.update()
         try:
             nfts = await get_nfts(addr, nets)
-        except Exception as er:
-            print(f'nft_enter load error: {er}')
+        except Exception:
+            log.warning("NFT loading failed")
             nfts = []
-            status_txt.value = ctx.t("nft_load_error", err=er)
+            status_txt.value = ctx.t("nft_load_error", err=ctx.t("try_later"))
         grid_holder.controls.clear()
         if not nfts:
             grid_holder.controls.append(

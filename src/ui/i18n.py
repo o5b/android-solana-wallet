@@ -76,6 +76,10 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "en": "An error occurred during deletion!",
         "ru": "Во время удаления произошла ошибка!",
     },
+    "storage_delete_unavailable": {
+        "en": "Deletion unavailable: this key is not recognized.",
+        "ru": "Удаление недоступно: ключ не распознан.",
+    },
     # --- plural pairs (used by tp() in later phases; defined now so the plural
     #     rule is testable in Phase 1). RU: 1=sg, else plural form. ---
     "spam_hidden_sg": {"en": "{n} spam token hidden", "ru": "{n} спам-токен скрыт"},
@@ -395,6 +399,22 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "recover_wallet_header": {"en": "Recover wallet", "ru": "Восстановить кошелёк"},
     "add_wallet_page_title": {"en": "Add Wallet Address Page", "ru": "Страница добавления адреса"},
     "add_wallet_header": {"en": "Add wallet address", "ru": "Добавить адрес кошелька"},
+    "wallet_create_failed": {"en": "Could not create wallet.", "ru": "Не удалось создать кошелёк."},
+    "wallet_save_failed": {"en": "Could not save wallet.", "ru": "Не удалось сохранить кошелёк."},
+    "storage_failed": {"en": "Could not access local storage.", "ru": "Не удалось получить доступ к хранилищу."},
+    "balance_load_failed": {"en": "Could not load balance.", "ru": "Не удалось загрузить баланс."},
+    "sns_failed": {"en": "Could not resolve the .sol name.", "ru": "Не удалось определить адрес по имени .sol."},
+    "airdrop_failed": {"en": "Airdrop request failed.", "ru": "Не удалось запросить airdrop."},
+    "try_later": {"en": "Try again later.", "ru": "Повторите попытку позже."},
+    "check_quote": {"en": "Check the amount and slippage.", "ru": "Проверьте сумму и проскальзывание."},
+    "check_transaction": {
+        "en": "Check transaction history before retrying.",
+        "ru": "Перед повторной попыткой проверьте историю транзакций.",
+    },
+    "transaction_rejected": {"en": "Transaction failed.", "ru": "Транзакция не выполнена."},
+    "log_count": {"en": "Log entries: {n}", "ru": "Записей в журнале: {n}"},
+    "rpc_failed": {"en": "RPC request failed.", "ru": "Ошибка запроса RPC."},
+    "simulation_failed": {"en": "Simulation failed.", "ru": "Ошибка симуляции."},
     "err_input_secret": {"en": "Input the secret", "ru": "Введите секрет"},
     "err_input_address": {"en": "Input the wallet address", "ru": "Введите адрес кошелька"},
     # --- transfer.py (SOL/SPL transfer, burn/close) - Phase 3 ---
@@ -742,10 +762,11 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
     "nft_found_sg": {"en": "{n} NFT found", "ru": "{n} NFT найден"},
     "nft_found_pl": {"en": "{n} NFT(s) found", "ru": "{n} NFT найдено"},
     # --- walletconnect.py (WC2 responder) - Phase 4 ---
+    "wc_relay_failed": {"en": "WalletConnect relay request failed.", "ru": "Ошибка запроса к ретранслятору WalletConnect."},
     "wc_status_idle": {"en": "WC: idle", "ru": "WC: ожидание"},
     "wc_status_ready": {
-        "en": "WC ready (clientId {cid}…)",
-        "ru": "WC готов (clientId {cid}…)",
+        "en": "WC ready",
+        "ru": "WC готов",
     },
     "wc_status_pairing": {
         "en": "Pairing… waiting for the dApp's session proposal.",
@@ -760,8 +781,8 @@ TRANSLATIONS: dict[str, dict[str, str]] = {
         "ru": "Аккаунт для подключения",
     },
     "wc_session_approved": {
-        "en": "Session approved ({topic}…).",
-        "ru": "Сессия одобрена ({topic}…).",
+        "en": "Session approved.",
+        "ru": "Сессия одобрена.",
     },
     "wc_approve_failed": {
         "en": "Approve failed: {err}",

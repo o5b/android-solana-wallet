@@ -1,18 +1,22 @@
+import logging
 import base58
 import base64
 import httpx
 import asyncio
 import time
 from typing import List, Dict, Any, NamedTuple
-import pprint
 
 from solana.balance import get_account_info
 from solana.compute_budget import priority_fee_instructions
+from solana.diagnostics import submission_failure
 from solana.publickey import PublicKey
 from solana.transaction import Transaction, TransactionInstruction, AccountMeta
 from solana.layouts import INSTRUCTIONS_LAYOUT, InstructionType, ACCOUNT_LAYOUT
 from solana.commitment import Commitment, Finalized
 from solana.transfer_sol import confirm_transaction, get_blockhash
+
+log = logging.getLogger(__name__)
+
 
 # Program IDs
 TOKEN_PROGRAM_ID = PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA")
@@ -29,8 +33,8 @@ async def get_token_program_id(mint: str, network: str) -> str | None:
             try:
                 response = await get_account_info(address=mint, network=network)
                 break
-            except Exception as e:
-                print(f"Error when get_token_program_id: {e}. Attempt {attempt + 1} out of 5.")
+            except Exception:
+                log.debug("Token program lookup failed, retrying")
                 await asyncio.sleep(10)
         else:
             raise Exception("Failed to get_token_program_id after 5 attempts.")
@@ -38,8 +42,8 @@ async def get_token_program_id(mint: str, network: str) -> str | None:
         if response and 'owner' in response:
             return response['owner']
         return None
-    except Exception as error:
-        print(f"Failed to get_token_program_id: {error}")
+    except Exception:
+        log.warning("Token program lookup failed")
         return None
 
 def get_associated_token_address(owner: PublicKey, mint: PublicKey, token_program_id: PublicKey = TOKEN_PROGRAM_ID) -> PublicKey:
@@ -118,26 +122,21 @@ async def get_token_account(owner: PublicKey, mint: PublicKey, program_id: Publi
                 {"commitment": "finalized", "encoding": "jsonParsed"}
             ]
         }
-        print(f'payload: {payload}')
-        print("\n--- Sending getTokenAccountsByOwner ---")
+        log.debug("Fetching token accounts")
 
         async with httpx.AsyncClient() as client:
             for attempt in range(5):
                 try:
                     response = await client.post(url, headers=headers, json=payload)
                     break
-                except Exception as e:
-                    print(f"Error get_token_account for the owner: {owner}. Error msg.: {e}. Attempt {attempt + 1} out of 5.")
+                except Exception:
+                    log.debug("Token account lookup failed, retrying")
                     await asyncio.sleep(3)
             else:
-                raise Exception(f"Failed to get_token_account: {mint} from owner: {owner} after 5 attempts.")
-
-        print(f'response getTokenAccountsByOwner: {response}')
+                raise Exception("Token account lookup retries exhausted")
 
         if response.status_code == 200:
             response_json = response.json()
-            print('***********response_json:')
-            pprint.pp(response_json)
             if response_json and "result" in response_json:
                 if "value" in response_json["result"]:
                     accounts = response_json["result"]["value"]
@@ -145,20 +144,19 @@ async def get_token_account(owner: PublicKey, mint: PublicKey, program_id: Publi
                         try:
                             account_mint = account["account"]["data"]["parsed"]["info"]["mint"]
                             if account_mint == f"{mint}":
-                                print(f"account pubkey: {account['pubkey']}")
                                 return PublicKey(account["pubkey"])
                         except KeyError:
                             continue
         else:
-            print(f"Failed to get_token_account: {mint} from owner: {owner}.")
+            log.debug("Token account not found")
         return None
 
-    except Exception as error:
-        print(f"Failed to get_token_account: {error}")
+    except Exception:
+        log.warning("Token account lookup failed")
         return None
 
 async def request_airdrop(pubkey: PublicKey, lamports: int, network: str, commitment: Commitment = Finalized):
-    print(f'****** request_airdrop >> commitment: {commitment}')
+    log.debug("Requesting airdrop")
     try:
         url = network
         headers = {"Content-Type": "application/json"}
@@ -176,33 +174,26 @@ async def request_airdrop(pubkey: PublicKey, lamports: int, network: str, commit
         async with httpx.AsyncClient() as client:
             response = await client.post(url, headers=headers, json=payload)
 
-        print(f'response requestAirdrop: {response}')
-
         if response.status_code == 200:
             response_json = response.json()
             if response_json and "result" in response_json and response_json["result"]:
                 try:
-                    confirm_tx_res = await confirm_transaction(tx_sig=response_json["result"], network=network)
-                    print(f'confirm_transaction: {confirm_tx_res}')
-                except Exception as er:
-                    print(f"Failed to confirm_transaction: {er}")
+                    await confirm_transaction(tx_sig=response_json["result"], network=network)
+                except Exception:
+                    log.warning("Airdrop confirmation failed")
                 return response_json["result"]
             elif "error" in response_json:
-                return f'Error: {response_json["error"]}'
+                return "Error: Airdrop RPC failed"
             else:
-                return response_json
+                return {}
 
         elif response.status_code == 429:
-            response_json = response.json()
-            if response_json and "error" in response_json:
-                return f'Error: {response_json["error"]}, retry-after: {response.headers.get("retry-after", "N/A")} seconds.'
-            elif 'retry-after' in response.headers:
-                return f'Error: Too Many Requests, retry-after: {response.headers["retry-after"]} seconds.'
+            return "Error: Airdrop rate limited"
 
         return None
-    except Exception as error:
-        print(f"Failed request_airdrop: {error}")
-        return f"Failed request_airdrop: {error}"
+    except Exception:
+        log.warning("Airdrop failed")
+        return "Failed request_airdrop"
 
 from solana.keypair import Keypair
 
@@ -236,7 +227,6 @@ async def transfer_spl_token(
             mint=mint_pubkey,
             token_program_id=program_id_pubkey
         )
-        print(f'***** sender_associated_token_account: {sender_token_account}')
 
         recipient_token_account = await get_token_account(
             owner=recipient_pubkey,
@@ -260,7 +250,6 @@ async def transfer_spl_token(
                 token_program_id=program_id_pubkey,
             )
 
-        print(f'***** recipient associated token account: {recipient_token_account}')
 
         params = TransferCheckedParams(
             program_id=program_id_pubkey,
@@ -296,7 +285,7 @@ async def transfer_spl_token(
         async with httpx.AsyncClient() as client:
             response = await client.post(url, headers=headers, json=payload)
 
-        print(f'response sendTransaction: {response}')
+        log.debug("SPL submission response received")
 
         if response.status_code == 200:
             response_json = response.json()
@@ -306,12 +295,12 @@ async def transfer_spl_token(
                     network=network,
                 )
                 return resp_confirm_transaction
-            return response_json
+            return submission_failure(response_json)
         return {'error': f'Response status code: {response.status_code}'}
 
-    except Exception as error:
-        print(f"Failed to transfer spl token: {error}")
-        return {'error': str(error)}
+    except Exception:
+        log.warning("SPL transfer failed")
+        return {"error": "SPL transfer failed"}
 
 
 # ---------------------------------------------------------------------------
@@ -388,8 +377,8 @@ async def get_ata_raw_amount(
         raw = base64.b64decode(data_field[0])
         parsed = ACCOUNT_LAYOUT.parse(raw)
         return ata, int(parsed.amount)
-    except Exception as error:
-        print(f"Failed to decode ATA amount for {ata}: {error}")
+    except Exception:
+        log.warning("ATA amount decoding failed")
         return ata, 0
 
 
@@ -408,13 +397,13 @@ async def _sign_send_confirm(txn: Transaction, keypair: Keypair, network: str) -
     async with httpx.AsyncClient() as client:
         response = await client.post(url, headers=headers, json=payload)
 
-    print(f'response sendTransaction: {response}')
+    log.debug("Token operation response received")
 
     if response.status_code == 200:
         response_json = response.json()
         if "result" in response_json:
             return await confirm_transaction(tx_sig=response_json["result"], network=network)
-        return response_json
+        return submission_failure(response_json)
     return {"error": f"Response status code: {response.status_code}"}
 
 
@@ -448,9 +437,9 @@ async def burn_token(
         txn.add(*priority_fee_instructions(priority_fee, cu_limit))
         txn.add(ix)
         return await _sign_send_confirm(txn, owner_keypair, network)
-    except Exception as error:
-        print(f"Failed to burn token: {error}")
-        return {"error": str(error)}
+    except Exception:
+        log.warning("Token burn failed")
+        return {"error": "Token burn failed"}
 
 
 async def close_token_account(
@@ -481,9 +470,9 @@ async def close_token_account(
         txn.add(*priority_fee_instructions(priority_fee, cu_limit))
         txn.add(ix)
         return await _sign_send_confirm(txn, owner_keypair, network)
-    except Exception as error:
-        print(f"Failed to close token account: {error}")
-        return {"error": str(error)}
+    except Exception:
+        log.warning("Token account close failed")
+        return {"error": "Token account close failed"}
 
 
 async def burn_and_close_token_account(
@@ -516,6 +505,6 @@ async def burn_and_close_token_account(
             txn.add(burn_instruction(ata, mint_pubkey, owner_pubkey, raw_amount, program_id_pubkey))
         txn.add(close_account_instruction(ata, owner_pubkey, owner_pubkey, program_id_pubkey))
         return await _sign_send_confirm(txn, owner_keypair, network)
-    except Exception as error:
-        print(f"Failed to burn and close token account: {error}")
-        return {"error": str(error)}
+    except Exception:
+        log.warning("Token burn and close failed")
+        return {"error": "Token burn and close failed"}
