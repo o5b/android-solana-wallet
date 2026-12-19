@@ -24,13 +24,18 @@ The button ``data``-dict contract is preserved byte-for-byte (``wallet_data`` /
 site is untouched.
 """
 
+import logging
 from decimal import Decimal, ROUND_HALF_UP
 
 import flet
 
 from solana.swap import get_quote as jup_get_quote, swap as jup_swap
 from solana.validators import is_valid_amount
+from solana.diagnostics import full_public_id
 from ui.context import AppContext
+
+log = logging.getLogger(__name__)
+
 
 # Mainnet token registry for the swap screen (symbol -> (mint, decimals)).
 # Jupiter's hosted API serves mainnet-beta only, so swaps are mainnet-only.
@@ -88,7 +93,7 @@ async def go_to_swap_page_click(ctx: AppContext, e) -> None:
         return max(1, int(round(pct * 100)))
 
     async def get_quote_button_click(ev):
-        print(f"[SWAP] get_quote clicked: in={dd_in.value} out={dd_out.value} amount={tf_amount.value}")
+        log.debug("Requesting swap quote")
         try:
             if dd_in.value == dd_out.value:
                 txt_quote.value = ctx.t("tokens_must_differ")
@@ -106,7 +111,7 @@ async def go_to_swap_page_click(ctx: AppContext, e) -> None:
             txt_quote.value = ctx.t("fetching_quote")
             page.update()
             q = await jup_get_quote(in_mint, out_mint, in_raw, slippage_bps=slippage_bps)
-            print(f"[SWAP] quote ok: outAmount={q.get('outAmount')} threshold={q.get('otherAmountThreshold')}")
+            log.debug("Swap quote received")
             out_decimals = SWAP_TOKENS[dd_out.value][1]
             out_ui = int(q["outAmount"]) / (10 ** out_decimals)
             min_out = int(q["otherAmountThreshold"]) / (10 ** out_decimals)
@@ -123,14 +128,13 @@ async def go_to_swap_page_click(ctx: AppContext, e) -> None:
             await_holder["amount_str"] = amount_str
             await_holder["slippage_bps"] = slippage_bps
             page.update()
-        except Exception as er:
-            import traceback
-            print(f"[SWAP] quote ERROR: {er}\n{traceback.format_exc()}")
-            txt_quote.value = ctx.t("quote_error", err=er)
+        except Exception:
+            log.warning("Swap quote failed")
+            txt_quote.value = ctx.t("quote_error", err=ctx.t("check_quote"))
             page.update()
 
     async def swap_button_click(ev):
-        print(f"[SWAP] swap clicked: in={dd_in.value} out={dd_out.value} quote_cached={await_holder['quote'] is not None}")
+        log.debug("Starting swap")
         try:
             if await_holder["quote"] is None:
                 txt_quote.value = ctx.t("press_quote_first"); page.update(); return
@@ -161,23 +165,25 @@ async def go_to_swap_page_click(ctx: AppContext, e) -> None:
                 slippage_bps=await_holder["slippage_bps"],
                 network=_MAINNET,
             )
-            print(f"[SWAP] swap result: sig={res['signature']} outAmount={res.get('outAmount')}")
+            log.debug("Swap response received")
             out_decimals = SWAP_TOKENS[dd_out.value][1]
             out_ui = int(res["outAmount"]) / (10 ** out_decimals)
             conf = res.get("confirmation", {}).get("result", {}).get("value", [{}])[0]
-            status = conf.get("confirmationStatus") if conf else "unknown"
+            status = conf.get("confirmationStatus") if conf else None
+            if status not in ("processed", "confirmed", "finalized"):
+                status = ctx.t("unknown")
+            signature = full_public_id(res.get("signature"), size=64)
             err = conf.get("err")
             if err:
-                txt_quote.value = ctx.t("swap_failed", err=err, sig=res['signature'])
+                txt_quote.value = ctx.t("swap_failed", err=ctx.t("transaction_rejected"), sig=signature)
             else:
                 txt_quote.value = ctx.t(
                     "swap_success", status=status,
-                    received=f"{out_ui:.6f}", sym=dd_out.value, sig=res['signature'],
+                    received=f"{out_ui:.6f}", sym=dd_out.value, sig=signature,
                 )
-        except Exception as er:
-            import traceback
-            print(f"[SWAP] swap ERROR: {er}\n{traceback.format_exc()}")
-            txt_quote.value = ctx.t("swap_error", err=er)
+        except Exception:
+            log.warning("Swap failed")
+            txt_quote.value = ctx.t("swap_error", err=ctx.t("check_transaction"))
         finally:
             ev.control.disabled = False
             page.update()

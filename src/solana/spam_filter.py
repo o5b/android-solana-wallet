@@ -39,11 +39,15 @@ blocks balance display — on any error a token is simply left un-flagged.
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, Iterable, List, Optional
 
 import asyncio
 
 import httpx
+
+
+log = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
@@ -231,8 +235,8 @@ async def get_mint_authorities(
             if resp.status_code != 200:
                 return
             data = resp.json()
-        except Exception as er:
-            print(f"spam_filter.get_mint_authorities chunk error: {er}")
+        except Exception:
+            log.warning("Mint authority batch lookup failed")
             return
         values = (data or {}).get("result", {}).get("value", []) or []
         for mint, acct in zip(chunk, values):
@@ -335,9 +339,9 @@ def classify_token(
         is_spam = bool(impersonating) or any("URL" in r for r in text_reasons)
         verdict.update(flag=True, severity="spam" if is_spam else "suspicious", reasons=reasons)
         return verdict
-    except Exception as er:
+    except Exception:
         # never let classification break balance display
-        print(f"spam_filter.classify_token error on {token.get('mint')}: {er}")
+        log.warning("Token classification failed")
         return verdict
 
 
@@ -388,8 +392,8 @@ async def enrich_balance_result_with_spam_filter(
                 try:
                     part = await get_mint_authorities(mints, network)
                     mint_info.update(part)
-                except Exception as er:
-                    print(f"spam_filter: authority fetch failed for {network}: {er}")
+                except Exception:
+                    log.warning("Authority lookup failed")
 
         for nr in result or []:
             for t in nr.get("spl", []) or []:
@@ -402,8 +406,8 @@ async def enrich_balance_result_with_spam_filter(
                     else:
                         summary["suspicious"] += 1
         return summary
-    except Exception as er:
-        print(f"spam_filter.enrich_balance_result_with_spam_filter error: {er}")
+    except Exception:
+        log.warning("Spam filter enrichment failed")
         return summary
 
 

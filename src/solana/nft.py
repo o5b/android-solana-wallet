@@ -13,8 +13,12 @@ semi-fungible 1/1 collections both satisfy this.
 """
 
 import asyncio
+import logging
 
 from .balance import get_sol_spl_balance
+
+log = logging.getLogger(__name__)
+
 
 # Public IPFS HTTP gateways; the first segment of `ipfs://<cid>/...` is the CID.
 IPFS_GATEWAY = "https://ipfs.io/ipfs/"
@@ -156,8 +160,8 @@ async def get_nfts(address: str, networks: list) -> list:
             include_transfer_cost=False,
             include_image_bytes=False,
         )
-    except Exception as er:
-        print(f"get_nfts: balance fetch failed: {er}")
+    except Exception:
+        log.warning("NFT balance fetch failed")
         return []
 
     for r in result or []:
@@ -167,8 +171,8 @@ async def get_nfts(address: str, networks: list) -> list:
                 if not is_nft_token(token):
                     continue
                 nfts.append(_build_nft(token, network))
-            except Exception as er:
-                print(f"get_nfts: skip token {token.get('mint')}: {er}")
+            except Exception:
+                log.warning("Skipping invalid NFT")
     return nfts
 
 
@@ -213,6 +217,6 @@ def enrich_nft_image_urls(nfts: list, fetch_missing: bool = False) -> list:
     try:
         loop = asyncio.get_event_loop()
         loop.run_until_complete(asyncio.gather(*[_refetch(n) for n in nfts]))
-    except Exception as er:
-        print(f"enrich_nft_image_urls: refetch failed: {er}")
+    except Exception:
+        log.warning("NFT image refresh failed")
     return nfts

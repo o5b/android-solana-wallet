@@ -1,3 +1,4 @@
+import logging
 import struct
 from typing import Tuple
 import mnemonic
@@ -6,6 +7,9 @@ import hmac
 import base58
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ed25519
+
+log = logging.getLogger(__name__)
+
 
 # Константы
 SOLANA_DERIVATION_PATH = "m/44'/501'/0'/0'"
@@ -91,12 +95,12 @@ def create_solana_wallet(secret=None):
         mnemo = mnemonic.Mnemonic("english")
         if secret:
             secret_list = secret.split()
-            print(f'secret_list: {secret_list}, len: {len(secret_list)}, type: {type(secret_list)}')
+            log.debug("Wallet import words=%d", len(secret_list))
             if (len(secret_list) == 12) or (len(secret_list) == 24):    # secret words 12/24
                 words = secret
-                error_text = f'Error create solana wallet from secret words: {words}.'
+                error_text = "Could not import recovery phrase."
             elif (len(secret_list) == 1):
-                print(f'len(secret_list[0]): {len(secret_list[0])}')
+                log.debug("Wallet import characters=%d", len(secret_list[0]))
                 if len(secret_list[0]) == 64:   # private_key hex
                     private_key_hex = secret_list[0]
                     try:
@@ -107,8 +111,8 @@ def create_solana_wallet(secret=None):
                         wallet_address_base58 = base58.b58encode(public_key_bytes).decode('ascii')
                         # private_key_hex = private_key_bytes.hex()
                         public_key_hex = public_key_bytes.hex()
-                    except Exception as er:
-                        error = f'Error create solana wallet from private_key_hex: {private_key_hex}. Error msg: {er}'
+                    except Exception:
+                        error = "Invalid hexadecimal private key."
                     finally:
                         return words, wallet_address_base58, secret_key_base58, private_key_hex, public_key_hex, error
                 elif len(secret_list[0]) == 88:   # secret_key base58
@@ -118,20 +122,20 @@ def create_solana_wallet(secret=None):
                         private_key_bytes = secret_key_bytes[:32]
                         public_key_bytes = secret_key_bytes[32:]
                         if public_key_bytes != get_public_key(private_key_bytes):
-                            error = f'Error create solana wallet from secret: {secret_key_base58}. Bad secret_key_base58!'
+                            error = "Invalid base58 secret key."
                             return words, wallet_address_base58, secret_key_base58, private_key_hex, public_key_hex, error
                         wallet_address_base58 = base58.b58encode(public_key_bytes).decode('ascii')
                         private_key_hex = private_key_bytes.hex()
                         public_key_hex = public_key_bytes.hex()
-                    except Exception as er:
-                        error = f'Error create solana wallet from secret_key_base58: {secret_key_base58}. Error msg: {er}'
+                    except Exception:
+                        error = "Invalid base58 secret key."
                     finally:
                         return words, wallet_address_base58, secret_key_base58, private_key_hex, public_key_hex, error
                 else:
-                    error = f'Error create solana wallet from secret: {secret}. Bad length secret={len(secret_list[0])}'
+                    error = "Invalid secret length."
                     return words, wallet_address_base58, secret_key_base58, private_key_hex, public_key_hex, error
             else:
-                error = f'Error create solana wallet from secret: "{secret}". Bad secret.'
+                error = "Invalid recovery phrase word count."
                 return words, wallet_address_base58, secret_key_base58, private_key_hex, public_key_hex, error
         else:
             words = mnemo.generate(strength=128)  # 12 слов
@@ -147,7 +151,7 @@ def create_solana_wallet(secret=None):
         wallet_address_base58 = base58.b58encode(public_key_bytes).decode('ascii')
         private_key_hex = private_key_bytes.hex()
         public_key_hex = public_key_bytes.hex()
-    except Exception as er:
-        error = f'{error_text} Error msg: {er}'
+    except Exception:
+        error = error_text
     finally:
         return words, wallet_address_base58, secret_key_base58, private_key_hex, public_key_hex, error

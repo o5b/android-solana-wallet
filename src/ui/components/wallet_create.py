@@ -17,6 +17,7 @@ The three Views are returned to ``main.py`` which appends them in
 hook): the screens hold their state across navigations by design.
 """
 
+import logging
 import json
 import random
 from datetime import datetime
@@ -25,6 +26,26 @@ import flet
 
 from solana.create_wallet import create_solana_wallet
 from solana.security import WATCH_ONLY_FIELD
+from solana.validators import is_valid_wallet_address
+from ui.context import AppContext
+
+
+log = logging.getLogger(__name__)
+
+
+async def _save_wallet(ctx: AppContext, key: str, value: dict) -> bool:
+    try:
+        encoded = json.dumps(ctx.encrypt_for_storage(value))
+        saved = await ctx.page.shared_preferences.set(key, encoded)
+    except Exception:
+        # Storage and encryption exceptions may include the entire record.
+        saved = False
+    if saved is not False:
+        log.debug("Wallet saved")
+        return True
+    log.warning("Wallet save failed")
+    ctx.page.show_dialog(flet.AlertDialog(title=flet.Text(ctx.t("wallet_save_failed"))))
+    return False
 
 
 async def build_wallet_pages(ctx) -> tuple:
@@ -146,10 +167,8 @@ async def build_wallet_pages(ctx) -> tuple:
         value['words'] = txt_words.value
         value['secret_key_base58'] = txt_secret_key_base58.value
 
-        print(f'generate_new_wallet_storage >> key: {key}')
-        print(f'generate_new_wallet_storage >> value: {value}')
-
-        await page.shared_preferences.set(key, json.dumps(ctx.encrypt_for_storage(value)))
+        if not await _save_wallet(ctx, key, value):
+            return
 
         txt_error.value = ''
         txt_wallet_created.value = ''
@@ -181,10 +200,8 @@ async def build_wallet_pages(ctx) -> tuple:
         value['words'] = txt_recover_words.value
         value['secret_key_base58'] = txt_recover_secret_key_base58.value
 
-        print(f'recover_wallet_storage >> key: {key}')
-        print(f'recover_wallet_storage >> value: {value}')
-
-        await page.shared_preferences.set(key, json.dumps(ctx.encrypt_for_storage(value)))
+        if not await _save_wallet(ctx, key, value):
+            return
 
         txt_recover_error.value = ''
         txt_recover_wallet_created.value = ''
@@ -218,10 +235,8 @@ async def build_wallet_pages(ctx) -> tuple:
         value['secret_key_base58'] = ''
         value[WATCH_ONLY_FIELD] = True
 
-        print(f'add_address_wallet_storage >> key: {key}')
-        print(f'add_address_wallet_storage >> value: {value}')
-
-        await page.shared_preferences.set(key, json.dumps(ctx.encrypt_for_storage(value)))
+        if not await _save_wallet(ctx, key, value):
+            return
 
         txt_add_address_error.value = ''
         txt_add_address_wallet_created.value = ''
@@ -446,7 +461,7 @@ async def build_wallet_pages(ctx) -> tuple:
             create_wallet_page.controls.remove(error_generate_new_solana_wallet_card)
         words, wallet_address_base58, secret_key_base58, private_key_hex, public_key_hex, error = create_solana_wallet()
         if error:
-            txt_error.value = error
+            txt_error.value = ctx.t("wallet_create_failed")
             create_wallet_page.controls.append(error_generate_new_solana_wallet_card)
             page.update()
             return
@@ -541,13 +556,14 @@ async def build_wallet_pages(ctx) -> tuple:
         if error_recover_solana_wallet_card in recover_wallet_page.controls:
             recover_wallet_page.controls.remove(error_recover_solana_wallet_card)
 
-        if input_recover_wallet_secret.value:
-            words, wallet_address_base58, secret_key_base58, private_key_hex, public_key_hex, error = create_solana_wallet(secret=input_recover_wallet_secret.value.strip())
+        secret = (input_recover_wallet_secret.value or "").strip()
+        if secret:
+            words, wallet_address_base58, secret_key_base58, private_key_hex, public_key_hex, error = create_solana_wallet(secret=secret)
         else:
             error = ctx.t("err_input_secret")
 
         if error:
-            txt_recover_error.value = error
+            txt_recover_error.value = ctx.t("invalid_secret" if secret else "err_input_secret")
             recover_wallet_page.controls.append(error_recover_solana_wallet_card)
         else:
             txt_recover_wallet_created.value = datetime.now().strftime('%Y-%m-%d %H:%M:%S')
@@ -569,8 +585,11 @@ async def build_wallet_pages(ctx) -> tuple:
             add_wallet_address_page.controls.remove(error_add_address_solana_wallet_card)
 
         error = ''
-        if not input_add_wallet_address.value.strip():
+        address = (input_add_wallet_address.value or "").strip()
+        if not address:
             error = ctx.t("err_input_address")
+        elif not is_valid_wallet_address(address):
+            error = ctx.t("invalid_recipient")
 
         if error:
             txt_add_address_error.value = error

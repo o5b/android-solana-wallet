@@ -12,8 +12,7 @@ Covers:
   * ``dev_storage_enter(ctx)`` rebuilds the column on each visit:
       - lists every ``shared_preferences`` key/value pair as a row
         (Delete button + indexed ``"i. key: value"`` Text)
-      - JSON-decodes string values when possible (objects / arrays / numbers /
-        bools) and leaves non-JSON strings untouched
+      - hides all values and unknown key names
       - handles an empty store (one header ListView row, no entries)
       - clears the previous contents on re-entry (no duplicate rows after a
         second enter)
@@ -21,7 +20,7 @@ Covers:
       - success path: removes the key from ``shared_preferences`` + shows the
         ``ctx.t("del_ok", key=...)`` dialog (now localized — Phase 1 i18n; the
         legacy Russian text is the ``ru`` translation) + rebuilds the list
-      - error path: ``shared_preferences.remove`` raising → prints + shows the
+      - error path: ``shared_preferences.remove`` raising → logs a safe warning + shows the
         ``ctx.t("del_err")`` dialog; key is NOT removed
       - dialog strings are localized via :mod:`ui.i18n` (default test lang =
         English; the Russian wording lives in the ``ru`` translation entry).
@@ -177,9 +176,9 @@ def test_build_horizontal_alignment_and_scroll():
 
 def test_enter_lists_all_keys():
     page = MockPage(sp=MockSP({
-        "wallet.1": '{"name": "W1"}',
-        "ui.experience": '"pro"',
-        "theme_mode": "LIGHT",
+        "wallet.2025-01-02-03-04-05": "1",
+        "ui.experience": "2",
+        "theme_mode": "3",
     }))
     ctx = make_ctx(page)
     asyncio.run(devtools_mod.dev_storage_enter(ctx))
@@ -188,7 +187,7 @@ def test_enter_lists_all_keys():
     # One row per key.
     rows = [c for c in lv.controls if isinstance(c, flet.Row)]
     check("3 rows for 3 keys", len(rows) == 3)
-    # Each row has exactly one Delete button + one Text label.
+    # All fixture identifiers are explicitly recognized and deletable.
     for i, row in enumerate(rows):
         btns = [c for c in row.controls if isinstance(c, flet.ElevatedButton)]
         texts = [c for c in row.controls if isinstance(c, flet.Text)]
@@ -196,36 +195,30 @@ def test_enter_lists_all_keys():
         check(f"row {i+1} button content is 'Delete'",
               getattr(btns[0], "content", None) == "Delete")
         check(f"row {i+1} has 1 Text label", len(texts) == 1)
-        # The label is "i. key: value" (1-indexed).
         check(f"row {i+1} label starts with index",
               texts[0].value.startswith(f"{i+1}. "))
 
 
-def test_enter_json_decodes_string_values():
-    """JSON-shaped string values are decoded (so dict/list/etc. render as their
-    Python repr, not raw JSON). Non-JSON strings are left untouched."""
+def test_enter_hides_preference_values():
+    """The inspector must not render preference values, even for legacy records."""
     page = MockPage(sp=MockSP({
-        "wallet.1": '{"name": "W1"}',          # JSON object  → dict
-        "ui.experience": '"pro"',               # JSON string → str (still 'pro')
-        "a_num": "42",                          # JSON number → int
-        "a_bool": "true",                       # JSON bool   → True
-        "plain": "not json at all",             # non-JSON    → unchanged
+        "wallet.2025-01-02-03-04-05": '{"name": "W1"}',
+        "ui.experience": '"pro"',
+        "unknown": "not json",
     }))
     ctx = make_ctx(page)
     asyncio.run(devtools_mod.dev_storage_enter(ctx))
     lv = ctx.controls["el_dev_storage_page"].controls[0]
-    labels = {c.value for c in find_all(lv, lambda c: isinstance(c, flet.Text))}
-    # Each label is "i. key: value" — match by substring.
-    check("JSON object decoded to dict repr",
-          any("wallet.1:" in l and "{'name': 'W1'}" in l for l in labels))
-    check("JSON string decoded (inner quotes stripped)",
-          any("ui.experience: pro" in l for l in labels))
-    check("JSON number decoded to int",
-          any("a_num: 42" in l for l in labels))
-    check("JSON bool decoded to True",
-          any("a_bool: True" in l for l in labels))
-    check("non-JSON left byte-identical",
-          any("plain: not json at all" in l for l in labels))
+    labels = {c.value.split(". ", 1)[1] for c in find_all(lv, lambda c: isinstance(c, flet.Text))
+              if c.value and ". " in c.value}
+    check("recognized identifiers shown without values", labels == {
+        "wallet.2025-01-02-03-04-05: <redacted>", "ui.experience: <redacted>",
+        "<redacted>: <redacted>",
+    })
+    rows = [c for c in lv.controls if isinstance(c, flet.Row)]
+    check("only canonical wallet and allowlisted preference deletable",
+          [any(isinstance(c, flet.ElevatedButton) for c in r.controls)
+           for r in rows] == [True, True, False])
 
 
 def test_enter_empty_store():
@@ -240,7 +233,7 @@ def test_enter_empty_store():
 def test_enter_rebuild_clears_previous_contents():
     """dev_storage_enter must clear el_dev_storage_page on each visit — no
     duplicate rows after a second enter."""
-    page = MockPage(sp=MockSP({"a": "1", "b": "2"}))
+    page = MockPage(sp=MockSP({"ui.lang": "1", "ui.experience": "2"}))
     ctx = make_ctx(page)
     asyncio.run(devtools_mod.dev_storage_enter(ctx))
     asyncio.run(devtools_mod.dev_storage_enter(ctx))
@@ -261,11 +254,9 @@ def test_enter_calls_page_update():
     check("page.update() called at least once", page.update_calls > before)
 
 
-def test_enter_delete_button_data_carries_key():
-    """Each Delete button carries the key in ``data`` (defense in depth — the
-    lambda also captures it via a default arg, but the legacy handler relied on
-    ``data``)."""
-    page = MockPage(sp=MockSP({"key.one": "1", "key.two": "2"}))
+def test_enter_delete_button_hides_key():
+    """The key is bound only to the handler."""
+    page = MockPage(sp=MockSP({"ui.lang": "1", "ui.experience": "2"}))
     ctx = make_ctx(page)
     asyncio.run(devtools_mod.dev_storage_enter(ctx))
     lv = ctx.controls["el_dev_storage_page"].controls[0]
@@ -273,49 +264,50 @@ def test_enter_delete_button_data_carries_key():
             if getattr(c, "content", None) == "Delete"]
     check("2 delete buttons", len(btns) == 2)
     data_keys = {b.data for b in btns}
-    check("data carries the actual keys", data_keys == {"key.one", "key.two"})
+    check("data excludes keys", data_keys == {None})
 
 
-def test_enter_delete_button_lambda_captures_key():
-    """The Delete button's on_click is a sync lambda that captures the key via
-    a default arg and calls asyncio.create_task(_dev_storage_delete_click(...)).
-    flet only awaits coroutine-function handlers, so a sync lambda returning a
-    Task is the right shape (the Task actually does the async work)."""
-    page = MockPage(sp=MockSP({"k": "v"}))
+def test_ambiguous_rows_cannot_delete_or_reveal_preference_values():
+    hidden = ("wallet.2025-1-01-00-00-01", "wallet.legacy", "synthetic-private-name")
+
+    class NoReadSP(MockSP):
+        async def get(self, k):
+            raise AssertionError("inspector must not read preference values")
+
+    page = MockPage(sp=NoReadSP(dict.fromkeys(hidden, "synthetic-private-value")))
     ctx = make_ctx(page)
     asyncio.run(devtools_mod.dev_storage_enter(ctx))
     lv = ctx.controls["el_dev_storage_page"].controls[0]
-    btn = next(c for c in find_all(lv, lambda c: isinstance(c, flet.ElevatedButton))
-               if getattr(c, "content", None) == "Delete")
-    h = btn.on_click
-    check("on_click is set", h is not None)
-    # Default-arg capture: inspecting __defaults__ exposes the bound 'k' value.
-    check("on_click has default-arg capture",
-          hasattr(h, "__defaults__") and "k" in h.__defaults__)
+    check("ambiguous rows have no Delete button", not find_all(lv, lambda c: isinstance(c, flet.ElevatedButton)))
+    labels = [c.value for c in find_all(lv, lambda c: isinstance(c, flet.Text))]
+    check("ambiguous labels never show the raw keys or values",
+          all(all(key not in label for key in (*hidden, "synthetic-private-value")) for label in labels))
+    for key in hidden:
+        asyncio.run(devtools_mod._dev_storage_delete_click(ctx, key))
+    check("direct handler also refuses ambiguous keys", set(page.shared_preferences._values) == set(hidden))
+    check("no false deletion success dialog", not page.dialogs_shown)
 
 
 # ============================ _dev_storage_delete_click =====================
 
 def test_delete_success_removes_and_dialog_and_refreshes():
-    page = MockPage(sp=MockSP({"wallet.1": "1", "wallet.2": "2"}))
+    page = MockPage(sp=MockSP({"wallet.2025-01-01-00-00-01": "1", "wallet.2025-01-01-00-00-02": "2"}))
     ctx = make_ctx(page)
     asyncio.run(devtools_mod.dev_storage_enter(ctx))
     before = len(page.shared_preferences._values)
-    asyncio.run(devtools_mod._dev_storage_delete_click(ctx, "wallet.1"))
+    asyncio.run(devtools_mod._dev_storage_delete_click(ctx, "wallet.2025-01-01-00-00-01"))
     # Key removed from storage
     check("key removed from storage",
-          "wallet.1" not in page.shared_preferences._values)
+          "wallet.2025-01-01-00-00-01" not in page.shared_preferences._values)
     check("other keys untouched",
-          "wallet.2" in page.shared_preferences._values)
+          "wallet.2025-01-01-00-00-02" in page.shared_preferences._values)
     # Success dialog shown (localized: default lang = English).
     check("exactly 1 dialog shown", len(page.dialogs_shown) == 1)
     dlg = page.dialogs_shown[0]
     check("dialog is AlertDialog", isinstance(dlg, flet.AlertDialog))
-    # AlertDialog title Text value is the localized delete-success string
-    # (ctx default lang = English -> "wallet.1 deleted successfully!").
     title_val = dlg.title.value if isinstance(dlg.title, flet.Text) else None
     check("success dialog text localized",
-          title_val == ctx.t("del_ok", key="wallet.1"))
+          title_val == ctx.t("del_ok", key="wallet.2025-01-01-00-00-01"))
     # List refreshed (latent-bug-fix): only 1 row remains
     lv = ctx.controls["el_dev_storage_page"].controls[0]
     rows = [c for c in lv.controls if isinstance(c, flet.Row)]
@@ -329,18 +321,16 @@ def test_delete_error_dialog_and_key_preserved(capsys=None):
         async def remove(self, k):
             raise RuntimeError("simulated RPC failure")
 
-    page = MockPage(sp=BoomSP({"wallet.1": "1"}))
+    page = MockPage(sp=BoomSP({"wallet.2025-01-01-00-00-01": "1"}))
     ctx = make_ctx(page)
     asyncio.run(devtools_mod.dev_storage_enter(ctx))
-    # Capture stdout to assert the print() side-effect (matches legacy closure)
-    import io, contextlib
-    buf = io.StringIO()
-    with contextlib.redirect_stdout(buf):
-        asyncio.run(devtools_mod._dev_storage_delete_click(ctx, "wallet.1"))
-    check("error printed to stdout",
-          "Error deleted data from shared_preferences" in buf.getvalue())
+    from unittest import TestCase
+    with TestCase().assertLogs(devtools_mod.__name__, level="WARNING") as captured:
+        asyncio.run(devtools_mod._dev_storage_delete_click(ctx, "wallet.2025-01-01-00-00-01"))
+    check("safe deletion failure logged", [r.getMessage() for r in captured.records] ==
+          ["Preference deletion failed"])
     # Key NOT removed (the raise short-circuits the deletion)
-    check("key preserved on error", "wallet.1" in page.shared_preferences._values)
+    check("key preserved on error", "wallet.2025-01-01-00-00-01" in page.shared_preferences._values)
     # Error dialog (localized: default lang = English).
     check("exactly 1 dialog shown", len(page.dialogs_shown) == 1)
     dlg = page.dialogs_shown[0]
@@ -362,12 +352,12 @@ def main():
         test_build_binds_shared_column,
         test_build_horizontal_alignment_and_scroll,
         test_enter_lists_all_keys,
-        test_enter_json_decodes_string_values,
+        test_enter_hides_preference_values,
         test_enter_empty_store,
         test_enter_rebuild_clears_previous_contents,
         test_enter_calls_page_update,
-        test_enter_delete_button_data_carries_key,
-        test_enter_delete_button_lambda_captures_key,
+        test_enter_delete_button_hides_key,
+        test_ambiguous_rows_cannot_delete_or_reveal_preference_values,
         test_delete_success_removes_and_dialog_and_refreshes,
         test_delete_error_dialog_and_key_preserved,
     ]

@@ -23,6 +23,7 @@ import base64
 
 import httpx
 
+from solana.diagnostics import public_id
 from solana.versioned_transaction import (
     extract_message,
     get_message_version,
@@ -64,7 +65,7 @@ async def _rpc(
             if resp.status_code == 429:
                 attempt += 1
                 if attempt > max_429_retries:
-                    raise Exception(f"{method} rate limited (HTTP 429) after {max_429_retries} retries")
+                    raise Exception("Simulation RPC rate limited")
                 retry_after = float(resp.headers.get("retry-after") or min(2 ** attempt, 20))
                 await _sleep(retry_after)
                 continue
@@ -74,7 +75,7 @@ async def _rpc(
                 # non-JSON body (some 429/5xx pages are HTML) — back off once
                 attempt += 1
                 if attempt > max_429_retries:
-                    raise Exception(f"{method} non-JSON response (HTTP {resp.status_code})")
+                    raise Exception("Invalid simulation RPC response") from None
                 await _sleep(min(2 ** attempt, 20))
                 continue
             # protocol-level 429
@@ -82,11 +83,11 @@ async def _rpc(
             if isinstance(maybe_err, dict) and maybe_err.get("code") == 429:
                 attempt += 1
                 if attempt > max_429_retries:
-                    raise Exception(f"{method} RPC error: {maybe_err}")
+                    raise Exception("Simulation RPC rate limited")
                 await _sleep(min(2 ** attempt, 20))
                 continue
             if maybe_err:
-                raise Exception(f"{method} RPC error: {maybe_err}")
+                raise Exception("Simulation RPC failed")
             return data["result"]
     finally:
         if own_client:
@@ -162,7 +163,7 @@ async def simulate_transaction_raw(
 # human-readable analysis
 # ---------------------------------------------------------------------------
 def _short(addr: str) -> str:
-    return f"{addr[:4]}…{addr[-4:]}" if len(addr) > 12 else addr
+    return public_id(addr)
 
 
 def _sol_change_rows(account_keys: List[str], pre: List[int], post: List[int], signer: Optional[str]) -> List[Dict[str, Any]]:
@@ -233,7 +234,6 @@ def _token_change_rows(pre: List[Dict], post: List[Dict], account_keys: List[str
 
 def _build_warnings(
     status: str,
-    error: Optional[str],
     sol_changes: List[Dict[str, Any]],
     token_changes: List[Dict[str, Any]],
     signer: Optional[str],
@@ -241,7 +241,7 @@ def _build_warnings(
 ) -> List[str]:
     warnings: List[str] = []
     if status == "error":
-        warnings.append(f"Transaction will FAIL: {error or 'unknown error'}")
+        warnings.append("Transaction will FAIL")
     if signer:
         outflow = sum(c["delta_sol"] for c in sol_changes if c["account"] == signer and c["delta_sol"] < 0)
         if outflow < 0:
@@ -256,7 +256,7 @@ def _build_warnings(
         if c["direction"] == "in" and c["account"] != signer and c["account"] not in KNOWN_PROGRAMS:
             warnings.append(f"Recipient {_short(c['account'])} receives {c['delta_sol']:.9f} SOL")
     for pid in unknown_programs:
-        warnings.append(f"Involves unverified program {_short(pid)} ({describe_program(pid)})")
+        warnings.append(f"Involves unverified program {_short(pid)}")
     return warnings
 
 
@@ -302,19 +302,19 @@ async def analyze_transaction(
         fee_lamports = await fee_task
         try:
             sim = await sim_task
-            sim_error: Optional[Exception] = None
-        except Exception as e:  # noqa: BLE001
+            simulation_failed = False
+        except Exception:  # noqa: BLE001
             # Degrade instead of raising: the static preview + fee are still
             # useful, and public-RPC 429s must not crash the caller.
             sim = {}
-            sim_error = e
+            simulation_failed = True
 
     fee_payer = account_keys[0] if account_keys else None
 
-    if sim_error is not None:
+    if simulation_failed:
         return {
             "status": "simulation_failed",
-            "error": f"simulation unavailable: {sim_error}",
+            "error": "Simulation unavailable",
             "compute_units": None,
             "fee_lamports": fee_lamports,
             "fee_sol": (fee_lamports / LAMPORTS_PER_SOL) if fee_lamports is not None else None,
@@ -326,15 +326,15 @@ async def analyze_transaction(
             "sol_changes": [],
             "token_changes": [],
             "logs": [],
-            "warnings": [f"Simulation unavailable: {sim_error}"] + (
-                [f"Involves unverified program {_short(pid)} ({describe_program(pid)})"
+            "warnings": ["Simulation unavailable"] + (
+                [f"Involves unverified program {_short(pid)}"
                  for pid in unknown]
             ),
         }
 
     err = sim.get("err")
     status = "error" if err else "ok"
-    err_text: Optional[str] = err if isinstance(err, str) else (str(err) if err else None)
+    err_text = "Transaction simulation failed" if err else None
 
     pre_bal = sim.get("preBalances") or []
     post_bal = sim.get("postBalances") or []
@@ -347,7 +347,7 @@ async def analyze_transaction(
     compute_units = sim.get("unitsConsumed")
     logs = sim.get("logs") or []
 
-    warnings = _build_warnings(status, err_text, sol_changes, token_changes, signer_pubkey, unknown)
+    warnings = _build_warnings(status, sol_changes, token_changes, signer_pubkey, unknown)
 
     return {
         "status": status,

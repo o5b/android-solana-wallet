@@ -17,8 +17,8 @@ redesign, each gated by its own experience feature key:
   Secrets are already PIN-gated at rest; this page just makes the reveal a
   deliberate, clearly-labelled Developer action.
 * :func:`build_dev_storage_page` + :func:`dev_storage_enter` — **Storage
-  inspector** (``devtools``): list every ``shared_preferences`` key/value
-  (JSON-decoded when possible) with a per-row Delete button. Rebuilt on each
+  inspector** (``devtools``): list preference identifiers without reading values,
+  with a per-row Delete button. Rebuilt on each
   visit so deletes are reflected immediately (Phase 7 Group 6f).
 
 Every function that needs ``page``/``session`` takes an :class:`AppContext` as
@@ -31,15 +31,21 @@ dependency on ``main.py``'s ``get_storage_data`` closure.
 """
 
 import asyncio
+import logging
 import json
+from datetime import datetime
 
 import flet
 import httpx
 
+from solana.diagnostics import public_id
 from solana.security import WATCH_ONLY_FIELD, decrypt_wallet_secrets
 from solana.simulation import analyze_transaction
 from ui.context import AppContext
 from ui.wallets import load_wallets
+
+log = logging.getLogger(__name__)
+
 
 #: Read-only Solana RPC endpoints keyed by the source-dropdown value.
 _ENDPOINTS = {
@@ -115,8 +121,9 @@ def build_sim_page(ctx: AppContext) -> flet.View:
         try:
             signer = (sim_signer_tf.value or "").strip() or None
             res = await analyze_transaction(tx_b64, sim_net_dd.value, signer_pubkey=signer)
-        except Exception as er:
-            sim_out.controls = [_sim_row("Error", f"analyze failed: {er}", color="red")]
+        except Exception:
+            log.warning("Simulation failed")
+            sim_out.controls = [_sim_row("Error", ctx.t("simulation_failed"), color="red")]
             page.update()
             return
         sim_out.controls = []
@@ -124,7 +131,7 @@ def build_sim_page(ctx: AppContext) -> flet.View:
         status_color = "green" if status == "ok" else ("red" if status == "error" else flet.Colors.ORANGE_800)
         sim_out.controls.append(_sim_row("Status", status, color=status_color))
         if res.get("error"):
-            sim_out.controls.append(_sim_row("Error", res["error"], color="red"))
+            sim_out.controls.append(_sim_row("Error", ctx.t("simulation_failed"), color="red"))
         if res.get("fee_sol") is not None:
             sim_out.controls.append(_sim_row("Fee", f"{res['fee_sol']} SOL  ({res.get('fee_lamports')} lamports)"))
         sim_out.controls.append(_sim_row("Message version", res.get("message_version")))
@@ -138,37 +145,19 @@ def build_sim_page(ctx: AppContext) -> flet.View:
                 _sim_row("⚠ Unverified programs", ", ".join(res["unknown_programs"]), color="red")
             )
         for ch in res.get("sol changes") or []:
-            acct = str(ch.get("account", ""))
+            acct = public_id(ch.get("account"))
             sim_out.controls.append(
-                _sim_row(f"SOL Δ {acct[:12]}…", f"{ch.get('delta_sol', 0):+.9f} SOL")
+                _sim_row(f"SOL Δ {acct}", f"{ch.get('delta_sol', 0):+.9f} SOL")
             )
         for ch in res.get("token_changes") or []:
-            acct = str(ch.get("account", ""))
+            acct = public_id(ch.get("account"))
             sim_out.controls.append(
-                _sim_row(f"Token Δ {acct[:12]}…",
-                         f"{ch.get('delta_amount', '?')}  (mint {str(ch.get('mint', ''))[:10]}…)")
+                _sim_row(f"Token Δ {acct}",
+                         f"{ch.get('delta_amount', '?')}  (mint {public_id(ch.get('mint'))})")
             )
         for w in res.get("warnings") or []:
             sim_out.controls.append(_sim_row("⚠ Warning", w, color=flet.Colors.ORANGE_800))
-        logs = res.get("logs") or []
-        if logs:
-            sim_out.controls.append(flet.Text("Simulation logs:", size=11, weight=flet.FontWeight.BOLD))
-            log_controls = []
-            for log in logs:
-                lc = "red" if ("failed" in str(log).lower() or "error" in str(log).lower()) else flet.Colors.GREY_700
-                log_controls.append(flet.Text(f"• {log}", size=10, color=lc, selectable=True))
-            sim_out.controls.append(
-                flet.Container(
-                    content=flet.Column(log_controls, spacing=1, scroll=flet.ScrollMode.AUTO),
-                    height=140, padding=5,
-                    border=flet.Border(
-                        top=flet.BorderSide(1, "black12"),
-                        right=flet.BorderSide(1, "black12"),
-                        bottom=flet.BorderSide(1, "black12"),
-                        left=flet.BorderSide(1, "black12"),
-                    ), border_radius=5,
-                )
-            )
+        sim_out.controls.append(flet.Text(ctx.t("log_count", n=len(res.get("logs") or [])), size=11))
         sim_out.controls.append(
             flet.ElevatedButton(
                 ctx.t("copy_raw_json"), icon=flet.Icons.COPY,
@@ -213,8 +202,7 @@ def build_rpc_page(ctx: AppContext) -> flet.View:
     """Build the Raw RPC inspector page.
 
     Posts direct JSON-RPC requests via ``httpx`` against a chosen endpoint +
-    commitment and renders the pretty-printed response. Read-only methods only;
-    errors degrade to a red "RPC failed: …" row instead of crashing.
+    commitment. Show status only; the user can explicitly copy the response.
     """
     page = ctx.page
     view_pop = ctx.controls["view_pop"]
@@ -293,40 +281,28 @@ def build_rpc_page(ctx: AppContext) -> flet.View:
                     endpoint,
                     json={"jsonrpc": "2.0", "id": 1, "method": method, "params": params},
                 )
-                body = resp.text
                 try:
-                    pretty = json.dumps(resp.json(), indent=2)
-                except Exception:
-                    pretty = body
-        except Exception as er:
-            rpc_out.controls = [
-                _sim_row("Error", f"RPC failed: {er}", color="red"),
-                _sim_row("Endpoint", endpoint),
-            ]
+                    body = resp.json()
+                    pretty = json.dumps(body, indent=2)
+                    failed = not isinstance(body, dict) or "error" in body or "result" not in body
+                except ValueError:
+                    pretty = resp.text
+                    failed = True
+        except Exception:
+            log.warning("Developer RPC request failed")
+            rpc_out.controls = [_sim_row("Error", ctx.t("rpc_failed"), color="red")]
             page.update()
             return
         rpc_out.controls = [
-            _sim_row("Endpoint", endpoint),
             _sim_row("Method", method),
-            _sim_row("HTTP status", "200 OK" if pretty != "" else "?"),
+            _sim_row("HTTP status", resp.status_code),
             flet.ElevatedButton(
                 ctx.t("copy_response"), icon=flet.Icons.COPY,
                 on_click=lambda ev: asyncio.create_task(page.clipboard.set(pretty)),
             ),
-            flet.Container(
-                content=flet.Text(pretty, selectable=True, size=10,
-                                  color=flet.Colors.GREY_900, font_family="monospace" if False else None),
-                padding=6,
-                border=flet.Border(
-                    top=flet.BorderSide(1, "black12"),
-                    right=flet.BorderSide(1, "black12"),
-                    bottom=flet.BorderSide(1, "black12"),
-                    left=flet.BorderSide(1, "black12"),
-                ),
-                border_radius=5,
-                width=460,
-            ),
         ]
+        if failed or resp.status_code != 200:
+            rpc_out.controls.append(_sim_row("Error", ctx.t("rpc_failed"), color="red"))
         page.update()
 
     return flet.View(
@@ -516,19 +492,32 @@ def build_rawkey_page(ctx: AppContext) -> flet.View:
 
 # ===================== Developer: Storage inspector ========================
 
-async def _dev_storage_delete_click(ctx: AppContext, key: str) -> None:
-    """Delete one ``shared_preferences`` key + show a status dialog, then refresh.
+def _storage_label(key: str) -> str | None:
+    """Return a safe, unique label only when the exact key can be displayed."""
+    if key in ("addressbook.contacts", "ui.lang", "ui.experience", "theme_mode",
+               "ui.dev_warning_seen", "wc.identity_seed", "wc.project_id",
+               "security.pin_salt", "security.pin_verifier"):
+        return key
+    if key.startswith("wallet."):
+        try:
+            stamp = datetime.strptime(key[7:], "%Y-%m-%d-%H-%M-%S")
+        except ValueError:
+            return None
+        if key[7:] == stamp.strftime("%Y-%m-%d-%H-%M-%S"):
+            return key
+    return None
 
-    Mirrors the legacy ``storage_delete_button_click`` closure (byte-identical
-    dialog strings) and additionally re-runs :func:`dev_storage_enter` so the
-    list reflects the deletion immediately — the legacy page built its list once
-    at bootstrap, so deletes weren't visible until full app restart.
-    """
+
+async def _dev_storage_delete_click(ctx: AppContext, key: str) -> None:
+    """Delete a preference and refresh the list without echoing arbitrary keys."""
     page = ctx.page
+    label = _storage_label(key)
+    if label is None:
+        return
     try:
         await page.shared_preferences.remove(key)
-    except Exception as er:
-        print(f'Error deleted data from shared_preferences: {er}')
+    except Exception:
+        log.warning("Preference deletion failed")
         page.show_dialog(
             flet.AlertDialog(
                 title=flet.Text(ctx.t("del_err")),
@@ -537,7 +526,7 @@ async def _dev_storage_delete_click(ctx: AppContext, key: str) -> None:
     else:
         page.show_dialog(
             flet.AlertDialog(
-                title=flet.Text(ctx.t("del_ok", key=key)),
+                title=flet.Text(ctx.t("del_ok", key=label)),
             )
         )
     await dev_storage_enter(ctx)
@@ -547,38 +536,32 @@ async def dev_storage_enter(ctx: AppContext) -> None:
     """(Re)build the Storage inspector page contents into
     ``ctx.controls["el_dev_storage_page"]``.
 
-    Lists every ``shared_preferences`` key/value pair (JSON-decoded when
-    possible) with a per-row Delete button wired to
-    :func:`_dev_storage_delete_click` via ``asyncio.create_task`` from a sync
-    lambda (Group 5 rule #7 — flet only awaits handlers for which
-    ``inspect.iscoroutinefunction`` is True, so a plain ``lambda e: coro`` would
-    silently drop the coroutine).
+    Keep the real key in the delete callback only. Legacy wallet values may
+    be plaintext, and even unrecognized preference keys can contain input.
     """
     page = ctx.page
     el_dev_storage_page = ctx.controls["el_dev_storage_page"]
     el_dev_storage_page.controls.clear()
     lv = flet.ListView(expand=1, spacing=10, padding=20, auto_scroll=True)
-    keys = await page.shared_preferences.get_keys('')
+    try:
+        keys = await page.shared_preferences.get_keys("")
+    except Exception:
+        log.warning("Preference listing failed")
+        el_dev_storage_page.controls.append(flet.Text(ctx.t("storage_failed")))
+        ctx.safe_update()
+        return
     for i, key in enumerate(keys):
-        val = await page.shared_preferences.get(key)
-        if isinstance(val, str):
-            try:
-                val = json.loads(val)
-            except json.JSONDecodeError:
-                pass
+        label = _storage_label(key)
+
+        async def delete(_event, k=key):
+            await _dev_storage_delete_click(ctx, k)
+
+        action = (flet.ElevatedButton(content=ctx.t("delete"), on_click=delete)
+                  if label is not None else flet.Text(ctx.t("storage_delete_unavailable")))
         lv.controls.append(
             flet.Row(
                 scroll=flet.ScrollMode.AUTO,
-                controls=[
-                    flet.ElevatedButton(
-                        content=ctx.t("delete"),
-                        on_click=lambda ev, k=key: asyncio.create_task(
-                            _dev_storage_delete_click(ctx, k)
-                        ),
-                        data=key,
-                    ),
-                    flet.Text(f"{i+1}. {key}: {val}", max_lines=2),
-                ]
+                controls=[action, flet.Text(f"{i+1}. {label or '<redacted>'}: <redacted>", max_lines=2)],
             )
         )
     el_dev_storage_page.controls.append(lv)

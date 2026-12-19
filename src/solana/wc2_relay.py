@@ -39,7 +39,7 @@ EventHandler = Callable[[str, Dict[str, Any]], Awaitable[None]]
 
 class RelayError(RuntimeError):
     def __init__(self, rpc_error: Dict[str, Any]):
-        super().__init__(f"relay rpc error: {rpc_error}")
+        super().__init__("Relay RPC failed")
         self.rpc_error = rpc_error
 
 
@@ -112,8 +112,8 @@ class RelayClient:
                 backoff = 1.0
             except asyncio.CancelledError:
                 raise
-            except Exception as e:  # noqa: BLE001
-                log.warning("relay connection dropped: %r", e)
+            except Exception:  # noqa: BLE001
+                log.warning("Relay connection dropped")
                 self._connected.clear()
                 await self.on_event("status", {"connected": False})
                 if self._stop:
@@ -124,9 +124,14 @@ class RelayClient:
     async def _open_and_serve(self) -> None:
         jwt = sign_relay_jwt(self.identity_seed, self.relay_url)
         url = f"{self.relay_url}?auth={jwt}&projectId={self.project_id}"
-        log.info("opening relay ws %s (projectId=%s)", self.relay_url, _redact(self.project_id))
+        log.info("Opening relay connection")
+        # A DEBUG handshake includes the URL with auth and projectId. Isolate
+        # this connection from the process-wide websockets logger.
+        transport_log = logging.Logger("wc2.transport")
+        transport_log.disabled = True
         async with websockets.connect(
             url,
+            logger=transport_log,
             ping_interval=20,
             ping_timeout=20,
             close_timeout=5,
@@ -141,8 +146,8 @@ class RelayClient:
             for topic in topics:
                 try:
                     await self._send_subscribe(topic)
-                except Exception as e:  # noqa: BLE001
-                    log.warning("resubscribe %s failed: %r", _redact(topic), e)
+                except Exception:  # noqa: BLE001
+                    log.warning("Relay resubscription failed")
             # Serve incoming traffic.
             self._serve_task = asyncio.current_task()
             async for raw in ws:
@@ -170,7 +175,7 @@ class RelayClient:
             if fut is not None and not fut.done():
                 fut.set_result(msg)
             return
-        log.debug("unhandled relay frame: %s", method)
+        log.debug("Unhandled relay frame")
 
     async def _on_subscription(self, msg: Dict[str, Any]) -> None:
         params = msg.get("params") or {}
@@ -187,8 +192,8 @@ class RelayClient:
                     "message": message,
                     "publishedAt": published_at,
                 })
-            except Exception as e:  # noqa: BLE001
-                log.exception("on_event(message) handler raised: %r", e)
+            except Exception:  # noqa: BLE001
+                log.warning("Relay message callback failed")
 
     async def _reply_ack(self, rid: Optional[int]) -> None:
         if rid is None or self._ws is None:
@@ -217,9 +222,15 @@ class RelayClient:
         try:
             await self._send_raw(frame)
             resp = await asyncio.wait_for(fut, timeout=timeout)
+        except TimeoutError:
+            self._pending.pop(rid, None)
+            raise TimeoutError("Relay request timed out") from None
+        except ConnectionError:
+            self._pending.pop(rid, None)
+            raise ConnectionError("Relay connection failed") from None
         except Exception:
             self._pending.pop(rid, None)
-            raise
+            raise RuntimeError("Relay request failed") from None
         if "error" in resp:
             raise RelayError(resp["error"])
         return resp.get("result")
@@ -229,7 +240,7 @@ class RelayClient:
         self._want_topics.add(topic)
         sub_id = await self._send_subscribe(topic)
         self._subs[topic] = sub_id
-        log.debug("subscribed to %s -> %s", _redact(topic), _redact(sub_id))
+        log.debug("Relay subscription established")
         return sub_id
 
     async def _send_subscribe(self, topic: str) -> str:
@@ -242,8 +253,8 @@ class RelayClient:
             return
         try:
             await self._request("irn_unsubscribe", {"id": sub_id, "topic": topic})
-        except Exception as e:  # noqa: BLE001
-            log.debug("unsubscribe %s failed (ignored): %r", _redact(topic), e)
+        except Exception:  # noqa: BLE001
+            log.debug("Relay unsubscribe failed")
 
     async def publish(
         self,
@@ -261,12 +272,6 @@ class RelayClient:
             "tag": tag,
             "prompt": prompt,
         })
-
-
-def _redact(s: str) -> str:
-    if not isinstance(s, str) or len(s) <= 12:
-        return "***"
-    return s[:6] + "…" + s[-4:]
 
 
 async def _noop_event(_event: str, _data: Dict[str, Any]) -> None:

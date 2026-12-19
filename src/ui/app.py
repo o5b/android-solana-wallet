@@ -47,6 +47,7 @@ Invariants preserved:
 """
 
 import asyncio
+import logging
 import time
 
 import flet
@@ -76,6 +77,9 @@ from ui.components.transfer import (
 )
 from ui.components.walletconnect import build_wc_page, wc_enter
 from ui.components.wallet_create import build_wallet_pages
+
+
+log = logging.getLogger(__name__)
 
 
 async def build_app(page: flet.Page) -> None:
@@ -209,9 +213,8 @@ async def build_app(page: flet.Page) -> None:
 
     async def view_pop(view):
         ctx.reset_activity()
-        print(f'########### start >> page.views >> len={len(page.views)}, page.views: {page.views}')
+        log.debug("Back navigation views=%d", len(page.views))
         page.views.pop()
-        print(f'########### after pop() >> page.views >> len={len(page.views)}, page.views: {page.views}')
         top_view = page.views[-1]
         await page.push_route(top_view.route)
 

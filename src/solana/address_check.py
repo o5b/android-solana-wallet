@@ -335,7 +335,7 @@ def check_address_poisoning(address: str, known_items=None) -> dict:
             "label": None,
             "address": normalized,
             "reasons": [
-                f"Contains non-base58 characters ({', '.join(inv)}) — a real Solana "
+                "Contains non-base58 characters — a real Solana "
                 f"address uses only base58. This may be a homoglyph look-alike."
             ],
             "severity": "danger",

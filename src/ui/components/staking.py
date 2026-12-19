@@ -23,6 +23,7 @@ refresh all render inline into ``ctx.controls["el_lst_page"]``).
 """
 
 import asyncio
+import logging
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 
 import flet
@@ -37,9 +38,12 @@ from solana.liquid_staking import (
 )
 from solana.prices import fmt_usd
 from solana.validators import is_valid_amount
+from solana.diagnostics import full_public_id, public_id
 from ui.context import AppContext
-from ui.formatting import short_addr
 from ui.wallets import load_wallets
+
+log = logging.getLogger(__name__)
+
 
 _MAINNET = "https://api.mainnet-beta.solana.com"
 
@@ -68,7 +72,7 @@ async def lst_enter(ctx: AppContext) -> None:
         label=ctx.t("wallet_dd_label"), width=420,
         options=[flet.dropdown.Option(
             key=w['address_base58'],
-            text=f"{w.get('name') or ctx.t('wallet_dd_label')} · {short_addr(w['address_base58'])}",
+            text=f"{w.get('name') or ctx.t('wallet_dd_label')} · {public_id(w['address_base58'])}",
         ) for w in wallets],
         value=wallets[0]['address_base58'],
     )
@@ -88,7 +92,7 @@ async def lst_enter(ctx: AppContext) -> None:
         try:
             pct = Decimal((tf_slippage.value or "").strip())
         except (InvalidOperation, ValueError):
-            raise ValueError("Slippage must be a number")
+            raise ValueError("Slippage must be a number") from None
         if not pct.is_finite() or pct < Decimal("0.01") or pct > Decimal(MAX_SLIPPAGE_BPS) / 100:
             raise ValueError(f"Slippage must be between 0.01% and {MAX_SLIPPAGE_BPS / 100:g}%")
         return max(1, int((pct * 100).to_integral_value(rounding=ROUND_HALF_UP)))
@@ -113,8 +117,9 @@ async def lst_enter(ctx: AppContext) -> None:
                 + rate_txt
             )
             quote_holder.update({"quote": q, "amount_str": amount_str, "lst_sym": lst_dd.value, "slippage_bps": slippage_bps})
-        except Exception as er:
-            txt_quote.value = ctx.t("quote_error", err=er)
+        except Exception:
+            log.warning("Staking quote failed")
+            txt_quote.value = ctx.t("quote_error", err=ctx.t("check_quote"))
         el_lst_page.update()
 
     async def _stake_click(ev):
@@ -141,16 +146,20 @@ async def lst_enter(ctx: AppContext) -> None:
                 network=_MAINNET,
             )
             conf = res.get("confirmation", {}).get("result", {}).get("value", [{}])[0]
-            status = conf.get("confirmationStatus") if conf else "unknown"
+            signature = full_public_id(res.get("signature"), size=64)
+            status = conf.get("confirmationStatus") if conf else None
+            if status not in ("processed", "confirmed", "finalized"):
+                status = ctx.t("unknown")
             if conf and conf.get("err"):
-                txt_quote.value = ctx.t("stake_failed", err=conf['err'], sig=res['signature'])
+                txt_quote.value = ctx.t("stake_failed", err=ctx.t("transaction_rejected"), sig=signature)
             else:
                 out = res.get("out_amount_lst")
                 received = ctx.t("stake_received", amount=f"{out:.8f}", sym=lst_dd.value) if out else ""
-                txt_quote.value = ctx.t("stake_success", status=status, received=received, sig=res['signature'])
+                txt_quote.value = ctx.t("stake_success", status=status, received=received, sig=signature)
             await _refresh_positions()
-        except Exception as er:
-            txt_quote.value = ctx.t("stake_error", err=er)
+        except Exception:
+            log.warning("Staking failed")
+            txt_quote.value = ctx.t("stake_error", err=ctx.t("check_transaction"))
         finally:
             ev.control.disabled = False
             el_lst_page.update()
@@ -166,9 +175,10 @@ async def lst_enter(ctx: AppContext) -> None:
         el_lst_page.update()
         try:
             pos = await lst_positions(addr, network=_MAINNET)
-        except Exception as er:
+        except Exception:
             positions_holder.controls.clear()
-            positions_holder.controls.append(flet.Text(ctx.t("err_loading_positions", err=er), size=13, color=flet.Colors.RED_400))
+            log.warning("Loading positions failed")
+            positions_holder.controls.append(flet.Text(ctx.t("err_loading_positions", err=ctx.t("try_later")), size=13, color=flet.Colors.RED_400))
             el_lst_page.update(); return
         positions_holder.controls.clear()
         positions = pos.get("positions", [])
@@ -204,15 +214,17 @@ async def lst_enter(ctx: AppContext) -> None:
                         slippage_bps=_slippage_bps(), network=_MAINNET,
                     )
                     conf = res.get("confirmation", {}).get("result", {}).get("value", [{}])[0]
+                    signature = full_public_id(res.get("signature"), size=64)
                     if conf and conf.get("err"):
-                        status_txt.value = ctx.t("unstake_failed", err=conf['err'], sig=res['signature'])
+                        status_txt.value = ctx.t("unstake_failed", err=ctx.t("transaction_rejected"), sig=signature)
                     else:
                         out = res.get("out_amount_sol")
                         received = ctx.t("unstake_received", amount=f"{out:.6f}") if out else ""
-                        status_txt.value = ctx.t("unstake_success", received=received, sig=res['signature'])
+                        status_txt.value = ctx.t("unstake_success", received=received, sig=signature)
                     await _refresh_positions()
-                except Exception as er:
-                    status_txt.value = ctx.t("unstake_error", err=er)
+                except Exception:
+                    log.warning("Unstaking failed")
+                    status_txt.value = ctx.t("unstake_error", err=ctx.t("check_transaction"))
                 finally:
                     ev.control.disabled = False
                     el_lst_page.update()

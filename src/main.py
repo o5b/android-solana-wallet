@@ -1,3 +1,35 @@
+import logging
+
+
+def _configure_transport_logging() -> None:
+    """Keep third-party frames, transport metadata and event errors out of logs."""
+    sensitive_names = (
+        "flet", "flet_transport", "flet_object_patch", "flet_controls",
+        "flet_components", "flet_web", "httpx", "httpcore",
+    )
+    previous_factory = logging.getLogRecordFactory()
+    if not getattr(previous_factory, "_wallet_safe_transport", False):
+        # Ancestor logger filters are bypassed on propagation. Replace the
+        # message and exception before any handler (or chained factory) sees it.
+        def safe_factory(name, level, fn, lno, msg, args, exc_info, func=None, sinfo=None, **kwargs):
+            if any(name == prefix or name.startswith(prefix + ".") for prefix in sensitive_names):
+                msg, args, exc_info, sinfo = "Flet/HTTP diagnostic suppressed", (), None, None
+            return previous_factory(name, level, fn, lno, msg, args, exc_info, func, sinfo, **kwargs)
+
+        setattr(safe_factory, "_wallet_safe_transport", True)
+        logging.setLogRecordFactory(safe_factory)
+
+    # Keep Flet's general level unchanged; it also controls the web server.
+    for name in (*sensitive_names[1:],
+        "httpcore.connection",
+        "httpcore.http11",
+        "httpcore.http2",
+        "httpcore.proxy",
+    ):
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
+_configure_transport_logging()
 import flet
 
 # Phase 7 refactor (tiered-UI redesign) — COMPLETE.
@@ -36,4 +68,5 @@ async def main(page: flet.Page):
     await build_app(page)
 
 
+_configure_transport_logging()
 flet.run(main)

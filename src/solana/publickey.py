@@ -35,17 +35,17 @@ class PublicKey:
         if isinstance(value, str):
             try:
                 self._key = b58decode(value.encode("ascii"))
-            except ValueError as err:
-                raise ValueError("invalid public key input:", value) from err
+            except ValueError:
+                raise ValueError("invalid public key input") from None
             if len(self._key) != self.LENGTH:
-                raise ValueError("invalid public key input:", value)
+                raise ValueError("invalid public key input")
         elif isinstance(value, int):
             self._key = bytes([value])
         else:
             self._key = bytes(value)
 
         if len(self._key) > self.LENGTH:
-            raise ValueError("invalid public key input:", value)
+            raise ValueError("invalid public key input")
 
     def __bytes__(self) -> bytes:
         """Public key in bytes."""
